@@ -7,11 +7,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SignalCellularAlt
@@ -38,8 +37,9 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AppCurrency
 import com.example.data.CurrencyFormatter
 import com.example.data.RewardTask
-import com.example.data.TaskAvailability
 import com.example.data.TaskCategory
+import com.example.domain.RewardGrantType
+import com.example.domain.TaskAvailability
 import com.example.ui.components.AmberlyProgressBar
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.PrimaryButton
@@ -79,8 +79,10 @@ fun TaskDetailScreen(
     }
 
     val isSurvey = task.category == TaskCategory.SURVEYS && task.surveyQuestions.isNotEmpty()
-    val isCompleted = task.availability == TaskAvailability.COMPLETED
-    val isInProgress = task.availability == TaskAvailability.IN_PROGRESS
+    val isCompleted = task.availability.isTerminalSuccess || task.rewardCredited
+    val isUnderReview = task.availability == TaskAvailability.UNDER_REVIEW || task.availability == TaskAvailability.SUBMITTED
+    val isRejected = task.availability == TaskAvailability.REJECTED
+    val isInProgress = task.availability == TaskAvailability.IN_PROGRESS || task.availability == TaskAvailability.STARTED
 
     Column(
         modifier = Modifier
@@ -132,14 +134,19 @@ fun TaskDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StatusBadge(
-                            label = "+${task.rewardPoints} pts",
-                            tone = BadgeTone.ACCENT,
-                        )
-                        StatusBadge(
-                            label = CurrencyFormatter.formatMoney(task.rewardCashUsd, currency),
-                            tone = BadgeTone.SUCCESS,
-                        )
+                        StatusBadge(label = task.grantType.label, tone = BadgeTone.NEUTRAL)
+                        if (task.grantType == RewardGrantType.POINTS_ONLY || task.grantType == RewardGrantType.POINTS_AND_CASH) {
+                            StatusBadge(
+                                label = "+${task.rewardPoints} pts",
+                                tone = BadgeTone.ACCENT,
+                            )
+                        }
+                        if (task.grantType == RewardGrantType.CASH_ONLY || task.grantType == RewardGrantType.POINTS_AND_CASH) {
+                            StatusBadge(
+                                label = CurrencyFormatter.formatCents(task.rewardCashCents, currency, showSign = true),
+                                tone = BadgeTone.SUCCESS,
+                            )
+                        }
                     }
                     Text(
                         text = task.title,
@@ -190,12 +197,27 @@ fun TaskDetailScreen(
                 }
             }
 
-            if (isInProgress || isCompleted) {
+            if (isInProgress || isCompleted || isUnderReview) {
                 item {
+                    val container = when {
+                        isCompleted -> ext.successSoft
+                        isUnderReview -> ext.warningSoft
+                        else -> ext.accentSoft
+                    }
+                    val contentColor = when {
+                        isCompleted -> ext.onSuccessSoft
+                        isUnderReview -> ext.onWarningSoft
+                        else -> ext.onAccentSoft
+                    }
+                    val fillColor = when {
+                        isCompleted -> ext.success
+                        isUnderReview -> ext.warning
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        color = if (isCompleted) ext.successSoft else ext.accentSoft,
+                        color = container,
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -207,27 +229,30 @@ fun TaskDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = if (isCompleted) "Completed in prototype" else "Task in progress",
+                                    text = when {
+                                        isCompleted -> "Completed · Reward credited once"
+                                        isUnderReview -> "Submitted · Under simulated review"
+                                        else -> "Task in progress"
+                                    },
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isCompleted) ext.onSuccessSoft else ext.onAccentSoft,
+                                    color = contentColor,
                                 )
                                 Text(
-                                    text = "${(task.progressPercent * 100).toInt()}%",
+                                    text = "${((if (isCompleted) 1f else task.progressPercent) * 100).toInt()}%",
                                     style = MaterialTheme.typography.labelLarge.tabular(),
-                                    color = if (isCompleted) ext.onSuccessSoft else ext.onAccentSoft,
+                                    color = contentColor,
                                 )
                             }
                             AmberlyProgressBar(
                                 progress = if (isCompleted) 1f else task.progressPercent,
                                 trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                                fillColor = if (isCompleted) ext.success else MaterialTheme.colorScheme.primary,
+                                fillColor = fillColor,
                             )
                         }
                     }
                 }
             }
 
-            // Requirements
             item {
                 InfoSectionCard(
                     title = "Requirements",
@@ -236,7 +261,6 @@ fun TaskDetailScreen(
                 )
             }
 
-            // Instructions
             item {
                 InfoSectionCard(
                     title = "How to complete",
@@ -245,7 +269,6 @@ fun TaskDetailScreen(
                 )
             }
 
-            // Eligibility
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -273,12 +296,11 @@ fun TaskDetailScreen(
 
             item {
                 PrototypeBanner(
-                    text = "Prototype preview · Completing tasks updates sample balance locally",
+                    text = "Local prototype · Completion credits are saved in Room with duplicate protection",
                 )
             }
         }
 
-        // Sticky CTA bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
@@ -292,14 +314,28 @@ fun TaskDetailScreen(
                 ) {
                     when {
                         isCompleted -> PrimaryButton(
-                            text = "Reward Earned (Preview)",
+                            text = "Reward Already Credited",
                             onClick = onBack,
                             enabled = false,
                             icon = Icons.Outlined.CheckCircle,
                             modifier = Modifier.fillMaxWidth(),
+                            testTag = "task_completed_button",
+                        )
+                        isUnderReview -> PrimaryButton(
+                            text = "Under Review",
+                            onClick = onBack,
+                            enabled = false,
+                            icon = Icons.Outlined.HourglassTop,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        isRejected -> PrimaryButton(
+                            text = "Not Eligible",
+                            onClick = onBack,
+                            enabled = false,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         isSurvey -> PrimaryButton(
-                            text = "Start Survey · +${task.rewardPoints} pts",
+                            text = if (isInProgress) "Resume Survey" else "Start Survey",
                             onClick = { onStartSurvey(task.id) },
                             icon = Icons.Outlined.PlayArrow,
                             modifier = Modifier.fillMaxWidth(),
@@ -313,7 +349,7 @@ fun TaskDetailScreen(
                             testTag = "complete_task_button",
                         )
                         else -> PrimaryButton(
-                            text = "Start Task · +${task.rewardPoints} pts",
+                            text = "Start Task",
                             onClick = { onStartTask(task.id) },
                             icon = Icons.Outlined.PlayArrow,
                             modifier = Modifier.fillMaxWidth(),

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,12 +30,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.BrandConfig
 import com.example.data.CurrencyFormatter
 import com.example.data.RewardCategory
 import com.example.data.RewardItem
+import com.example.domain.FinancialCalculator
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.CategoryChipRow
 import com.example.ui.components.ConfirmActionDialog
@@ -59,7 +61,7 @@ fun RewardsScreen(
     val ext = AmberlyThemeDefaults.colors
     var pendingReward by remember { mutableStateOf<RewardItem?>(null) }
     val filtered = state.filteredRewards
-    val equivalentUsd = state.availablePoints.toDouble() / BrandConfig.POINTS_PER_DOLLAR
+    val equivalentCents = FinancialCalculator.convertPointsToCashCents(state.ledger.availablePoints)
 
     LazyColumn(
         modifier = Modifier
@@ -82,7 +84,7 @@ fun RewardsScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "Turn your earned points into gift cards, cash, or perks",
+                    text = "Points are separate from cash until you convert them",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -112,14 +114,19 @@ fun RewardsScreen(
                     ) {
                         StatusBadge(label = "100 pts = $1.00 USD", tone = BadgeTone.ACCENT)
                         Text(
-                            text = CurrencyFormatter.formatPoints(state.availablePoints),
+                            text = CurrencyFormatter.formatPoints(state.ledger.availablePoints),
                             style = MaterialTheme.typography.displayMedium.tabular(),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Approx. ${CurrencyFormatter.formatMoney(equivalentUsd, state.settings.currency)} value available",
+                            text = "Conversion value: ${CurrencyFormatter.formatCents(equivalentCents, state.settings.currency)}",
                             style = MaterialTheme.typography.bodySmall.tabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Lifetime redeemed: ${CurrencyFormatter.formatPoints(state.ledger.redeemedPoints)}",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = MaterialTheme.colorScheme.secondary,
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -134,7 +141,6 @@ fun RewardsScreen(
             }
         }
 
-        // Category Filter Row
         item {
             CategoryChipRow(
                 items = RewardCategory.entries,
@@ -144,7 +150,6 @@ fun RewardsScreen(
             )
         }
 
-        // Reward Items
         if (filtered.isEmpty()) {
             item {
                 EmptyStateView(
@@ -164,7 +169,7 @@ fun RewardsScreen(
                     pair.forEach { reward ->
                         RewardCard(
                             reward = reward,
-                            userPoints = state.availablePoints,
+                            userPoints = state.ledger.availablePoints,
                             currency = state.settings.currency,
                             isRedeemed = reward.id in state.redeemedRewardIds,
                             onRedeemClick = { pendingReward = reward },
@@ -180,7 +185,7 @@ fun RewardsScreen(
             items(filtered, key = { it.id }) { reward ->
                 RewardCard(
                     reward = reward,
-                    userPoints = state.availablePoints,
+                    userPoints = state.ledger.availablePoints,
                     currency = state.settings.currency,
                     isRedeemed = reward.id in state.redeemedRewardIds,
                     onRedeemClick = { pendingReward = reward },
@@ -189,7 +194,65 @@ fun RewardsScreen(
             }
         }
 
-        // Reward Milestones
+        if (state.redemptions.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SectionHeader(title = "Redemption history")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.border),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            state.redemptions.forEachIndexed { idx, record ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = record.title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = "${record.provider} · ${record.dateLabel}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = CurrencyFormatter.formatPoints(-record.pointsSpent),
+                                            style = MaterialTheme.typography.labelLarge.tabular(),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        if (record.cashConvertedCents > 0L) {
+                                            Text(
+                                                text = CurrencyFormatter.formatCents(record.cashConvertedCents, state.settings.currency, showSign = true),
+                                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                                color = ext.success,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (idx < state.redemptions.lastIndex) {
+                                    HorizontalDivider(color = ext.border, thickness = 1.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionHeader(
@@ -203,7 +266,7 @@ fun RewardsScreen(
                     items(state.milestones, key = { it.id }) { milestone ->
                         MilestoneCard(
                             milestone = milestone,
-                            currentPoints = state.availablePoints,
+                            currentPoints = state.ledger.availablePoints,
                             modifier = Modifier.width(280.dp),
                         )
                     }
@@ -213,17 +276,23 @@ fun RewardsScreen(
 
         item {
             PrototypeBanner(
-                text = "Preview catalog · Redemptions only adjust sample points inside this app",
+                text = "Local prototype · Gift cards deduct points only; cash conversions credit wallet cash explicitly",
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
     }
 
     pendingReward?.let { reward ->
+        val effectNote = if (reward.category == RewardCategory.CASH) {
+            val converted = FinancialCalculator.convertPointsToCashCents(reward.requiredPoints)
+            "Deducts ${CurrencyFormatter.formatPoints(reward.requiredPoints)} and adds ${CurrencyFormatter.formatCents(converted, state.settings.currency)} to your local cash wallet."
+        } else {
+            "Deducts ${CurrencyFormatter.formatPoints(reward.requiredPoints)} only. Your cash balance will not change."
+        }
         ConfirmActionDialog(
             title = "Redeem ${reward.title}?",
-            body = "This preview action will deduct ${CurrencyFormatter.formatPoints(reward.requiredPoints)} from your sample balance. No real voucher or cash is issued.",
-            confirmLabel = "Confirm preview",
+            body = "$effectNote Prototype only — no real voucher or funds are issued.",
+            confirmLabel = "Confirm redemption",
             onConfirm = {
                 onRedeemReward(reward.id)
                 pendingReward = null

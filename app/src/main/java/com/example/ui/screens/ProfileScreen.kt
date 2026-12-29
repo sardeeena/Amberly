@@ -41,8 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.BrandConfig
-import com.example.data.CurrencyFormatter
-import com.example.data.TaskAvailability
+import com.example.domain.TaskAvailability
 import com.example.ui.components.AmberlyLogo
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateView
@@ -136,7 +135,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
                         ProfileStatColumn(
-                            value = String.format(java.util.Locale.US, "%,d", state.availablePoints),
+                            value = String.format(java.util.Locale.US, "%,d", state.ledger.availablePoints),
                             label = "Points",
                             modifier = Modifier.weight(1f),
                         )

@@ -36,12 +36,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.CurrencyFormatter
 import com.example.data.WithdrawalState
+import com.example.domain.FinancialCalculator
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.PaymentMethodCard
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.PrototypeBanner
@@ -57,15 +62,18 @@ fun WithdrawScreen(
     onBack: () -> Unit,
     onSelectMethod: (String) -> Unit,
     onAmountChange: (String) -> Unit,
-    onSelectQuickAmount: (Double) -> Unit,
-    onSubmit: (simulateFailure: Boolean) -> Unit,
+    onSelectQuickAmountCents: (Long) -> Unit,
+    onReviewWithdrawal: () -> Unit,
+    onConfirmWithdrawal: (simulateFailure: Boolean) -> Unit,
+    onRetry: () -> Unit,
     onResetState: () -> Unit,
 ) {
     val ext = AmberlyThemeDefaults.colors
     val method = state.selectedPaymentMethod
-    val parsedAmount = state.withdrawalAmountInput.toDoubleOrNull() ?: 0.0
-    val totalDebit = if (parsedAmount > 0) parsedAmount + method.feeUsd else 0.0
     val currency = state.settings.currency
+    val parsedCents = FinancialCalculator.parseUsdToCents(state.withdrawalAmountInput) ?: 0L
+    val feeCents = FinancialCalculator.calculateWithdrawalFeeCents(parsedCents, method)
+    val totalDebitCents = parsedCents + feeCents
 
     Column(
         modifier = Modifier
@@ -75,10 +83,12 @@ fun WithdrawScreen(
     ) {
         SubScreenHeader(
             title = "Withdraw Funds",
-            subtitle = "Simulated payout preview",
+            subtitle = "Simulated payout preview · No real transfer",
             onBack = {
-                onResetState()
-                onBack()
+                if (!state.isWithdrawalInFlight) {
+                    onResetState()
+                    onBack()
+                }
             },
         )
 
@@ -96,7 +106,9 @@ fun WithdrawScreen(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier.padding(24.dp),
+                            modifier = Modifier
+                                .padding(24.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
                         ) {
                             CircularProgressIndicator(
                                 color = MaterialTheme.colorScheme.primary,
@@ -104,12 +116,12 @@ fun WithdrawScreen(
                                 modifier = Modifier.size(44.dp),
                             )
                             Text(
-                                text = "Previewing payout request...",
+                                text = "Recording payout request...",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
                             Text(
-                                text = "Simulating ${method.name} summary check. No real payment is processed.",
+                                text = "Updating local Room ledger safely. No real payment is processed.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -123,7 +135,8 @@ fun WithdrawScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 24.dp)
-                            .testTag("withdraw_success_view"),
+                            .testTag("withdraw_success_view")
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -136,21 +149,21 @@ fun WithdrawScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = "Request simulated",
+                                contentDescription = "Prototype request saved",
                                 tint = ext.success,
                                 modifier = Modifier.size(42.dp),
                             )
                         }
                         Spacer(Modifier.height(18.dp))
                         Text(
-                            text = "Request preview created",
+                            text = "Pending request saved",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "A simulated ${CurrencyFormatter.formatMoney(wdState.amountUsd, currency)} request via ${wdState.methodName} was logged as Pending.",
+                            text = "Simulated request for ${CurrencyFormatter.formatCents(wdState.amountCents, currency)} via ${wdState.methodName} (fee ${CurrencyFormatter.formatCents(wdState.feeCents, currency)}) is logged as Pending in your wallet. No real funds were moved.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -162,7 +175,7 @@ fun WithdrawScreen(
                             border = BorderStroke(1.dp, ext.border),
                         ) {
                             Text(
-                                text = "Reference ${wdState.referenceCode} · Prototype only",
+                                text = "Ref ${wdState.referenceCode} · Prototype only",
                                 style = MaterialTheme.typography.labelLarge.tabular(),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -191,7 +204,8 @@ fun WithdrawScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 24.dp)
-                            .testTag("withdraw_failed_view"),
+                            .testTag("withdraw_failed_view")
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -211,7 +225,7 @@ fun WithdrawScreen(
                         }
                         Spacer(Modifier.height(18.dp))
                         Text(
-                            text = "Request couldn't complete",
+                            text = "Simulated request failed",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center,
@@ -225,9 +239,10 @@ fun WithdrawScreen(
                         )
                         Spacer(Modifier.height(24.dp))
                         PrimaryButton(
-                            text = "Try again",
-                            onClick = onResetState,
+                            text = "Retry request",
+                            onClick = onRetry,
                             modifier = Modifier.fillMaxWidth(),
+                            testTag = "withdraw_retry_button",
                         )
                     }
                 }
@@ -240,11 +255,11 @@ fun WithdrawScreen(
                     ) {
                         item {
                             PrototypeBanner(
-                                text = "Visual prototype only · No real money transfers or payment processing occur.",
+                                text = "Visual prototype only · No real money transfers or external payment processing occur.",
                             )
                         }
 
-                        // Available balance card
+                        // Available cash card
                         item {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -261,25 +276,25 @@ fun WithdrawScreen(
                                 ) {
                                     Column {
                                         Text(
-                                            text = "Available balance",
+                                            text = "Available cash",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                         Text(
-                                            text = CurrencyFormatter.formatMoney(state.availableBalanceUsd, currency),
+                                            text = CurrencyFormatter.formatCents(state.ledger.availableCashCents, currency),
                                             style = MaterialTheme.typography.headlineMedium.tabular(),
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
-                                            text = "Minimum",
+                                            text = "Limits (USD)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                         Text(
-                                            text = CurrencyFormatter.formatMoney(method.minWithdrawalUsd, currency),
-                                            style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
+                                            text = "${CurrencyFormatter.formatCents(method.minWithdrawalCents, com.example.data.AppCurrency.USD)} – ${CurrencyFormatter.formatCents(method.maxWithdrawalCents, com.example.data.AppCurrency.USD)}",
+                                            style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
@@ -287,7 +302,6 @@ fun WithdrawScreen(
                             }
                         }
 
-                        // Validation alert banners
                         if (wdState is WithdrawalState.InvalidAmount) {
                             item {
                                 InlineStateBanner(
@@ -299,13 +313,12 @@ fun WithdrawScreen(
                         if (wdState is WithdrawalState.InsufficientBalance) {
                             item {
                                 InlineStateBanner(
-                                    message = "Insufficient sample balance (${CurrencyFormatter.formatMoney(wdState.availableUsd, currency)} available, ${CurrencyFormatter.formatMoney(wdState.requestedUsd, currency)} needed incl. fees).",
+                                    message = wdState.message,
                                     isError = true,
                                 )
                             }
                         }
 
-                        // Payment method selector
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
@@ -324,7 +337,6 @@ fun WithdrawScreen(
                             }
                         }
 
-                        // Amount Selector & Input
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
@@ -336,10 +348,10 @@ fun WithdrawScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    listOf(5.0, 10.0, 15.0, 25.0).forEach { preset ->
-                                        val isSelected = kotlin.math.abs(parsedAmount - preset) < 0.01
+                                    listOf(500L, 1000L, 1500L, 2500L).forEach { presetCents ->
+                                        val isSelected = parsedCents == presetCents
                                         Surface(
-                                            onClick = { onSelectQuickAmount(preset) },
+                                            onClick = { onSelectQuickAmountCents(presetCents) },
                                             shape = RoundedCornerShape(12.dp),
                                             color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
                                             border = if (isSelected) null else BorderStroke(1.dp, ext.border),
@@ -349,7 +361,7 @@ fun WithdrawScreen(
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Text(
-                                                    text = "$${preset.toInt()}",
+                                                    text = "$${presetCents / 100}",
                                                     style = MaterialTheme.typography.labelLarge.tabular(),
                                                     color = if (isSelected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
                                                 )
@@ -357,7 +369,7 @@ fun WithdrawScreen(
                                         }
                                     }
                                     Surface(
-                                        onClick = { onSelectQuickAmount(state.availableBalanceUsd) },
+                                        onClick = { onSelectQuickAmountCents(state.ledger.availableCashCents) },
                                         shape = RoundedCornerShape(12.dp),
                                         color = ext.accentSoft,
                                         border = BorderStroke(1.dp, ext.accentMuted),
@@ -378,9 +390,10 @@ fun WithdrawScreen(
                                 OutlinedTextField(
                                     value = state.withdrawalAmountInput,
                                     onValueChange = onAmountChange,
-                                    label = { Text("Custom amount") },
+                                    label = { Text("Custom amount (USD)") },
                                     prefix = { Text("$ ") },
                                     singleLine = true,
+                                    isError = wdState is WithdrawalState.InvalidAmount || wdState is WithdrawalState.InsufficientBalance,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     shape = RoundedCornerShape(14.dp),
                                     colors = OutlinedTextFieldDefaults.colors(
@@ -396,7 +409,6 @@ fun WithdrawScreen(
                             }
                         }
 
-                        // Summary
                         item {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -414,10 +426,10 @@ fun WithdrawScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     SummaryRow("Method", method.name)
-                                    SummaryRow("Requested amount", CurrencyFormatter.formatMoney(parsedAmount, currency))
+                                    SummaryRow("Requested amount", CurrencyFormatter.formatCents(parsedCents, currency))
                                     SummaryRow(
                                         "Applicable fee",
-                                        if (method.feeUsd > 0) CurrencyFormatter.formatMoney(method.feeUsd, currency) else "Free",
+                                        if (feeCents > 0L) CurrencyFormatter.formatCents(feeCents, currency) else "Free",
                                     )
                                     SummaryRow("Expected processing", method.processingTime)
                                     HorizontalDivider(color = ext.border, thickness = 1.dp)
@@ -426,12 +438,12 @@ fun WithdrawScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = "Total deducted",
+                                            text = "Total debited",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                         Text(
-                                            text = CurrencyFormatter.formatMoney(totalDebit, currency),
+                                            text = CurrencyFormatter.formatCents(totalDebitCents, currency),
                                             style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
@@ -440,7 +452,6 @@ fun WithdrawScreen(
                             }
                         }
 
-                        // Confirm buttons
                         item {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
@@ -448,17 +459,19 @@ fun WithdrawScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 PrimaryButton(
-                                    text = "Confirm Prototype Request",
-                                    onClick = { onSubmit(false) },
+                                    text = "Review Withdrawal Request",
+                                    onClick = onReviewWithdrawal,
+                                    enabled = !state.isWithdrawalInFlight,
                                     modifier = Modifier.fillMaxWidth(),
-                                    testTag = "confirm_withdrawal_button",
+                                    testTag = "review_withdrawal_button",
                                 )
                                 TextButton(
-                                    onClick = { onSubmit(true) },
+                                    onClick = { onConfirmWithdrawal(true) },
+                                    enabled = !state.isWithdrawalInFlight,
                                     modifier = Modifier.testTag("simulate_failure_button"),
                                 ) {
                                     Text(
-                                        text = "Preview failed state",
+                                        text = "Preview failed state (no debit)",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -469,6 +482,17 @@ fun WithdrawScreen(
                 }
             }
         }
+    }
+
+    val confirmState = state.withdrawalState
+    if (confirmState is WithdrawalState.Confirming) {
+        ConfirmActionDialog(
+            title = "Confirm prototype request?",
+            body = "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in local prototype storage — no real transfer occurs.",
+            confirmLabel = "Submit request",
+            onConfirm = { onConfirmWithdrawal(false) },
+            onDismiss = onResetState,
+        )
     }
 }
 
@@ -498,7 +522,9 @@ private fun InlineStateBanner(
 ) {
     val ext = AmberlyThemeDefaults.colors
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
         shape = RoundedCornerShape(12.dp),
         color = if (isError) ext.errorSoft else ext.warningSoft,
         border = BorderStroke(1.dp, if (isError) ext.error.copy(alpha = 0.35f) else ext.warning.copy(alpha = 0.35f)),
@@ -510,7 +536,7 @@ private fun InlineStateBanner(
         ) {
             Icon(
                 imageVector = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber,
-                contentDescription = null,
+                contentDescription = if (isError) "Error" else "Warning",
                 tint = if (isError) ext.error else ext.onWarningSoft,
                 modifier = Modifier.size(18.dp),
             )

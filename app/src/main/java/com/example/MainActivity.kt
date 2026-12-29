@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -21,6 +22,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.local.AmberlyDatabase
+import com.example.data.local.AmberlyRepository
+import com.example.data.local.DataStoreSettingsRepository
+import com.example.data.local.LocalAmberlyRepository
 import com.example.ui.navigation.AdaptiveAppShell
 import com.example.ui.navigation.AppRoutes
 import com.example.ui.screens.AboutScreen
@@ -44,14 +49,22 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            AmberlyApp()
+            val context = LocalContext.current.applicationContext
+            val repository = remember(context) {
+                LocalAmberlyRepository(
+                    database = AmberlyDatabase.getInstance(context),
+                    settingsStore = DataStoreSettingsRepository(context),
+                )
+            }
+            AmberlyApp(repository = repository)
         }
     }
 }
 
 @Composable
 fun AmberlyApp(
-    viewModel: RewardsViewModel = viewModel(),
+    repository: AmberlyRepository,
+    viewModel: RewardsViewModel = viewModel(factory = RewardsViewModel.Factory(repository)),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
@@ -79,7 +92,7 @@ fun AmberlyApp(
     AmberlyTheme(darkTheme = state.settings.darkMode) {
         AdaptiveAppShell(
             currentRoute = currentRoute,
-            availableBalanceUsd = state.availableBalanceUsd,
+            availableBalanceCents = state.ledger.availableCashCents,
             currency = state.settings.currency,
             userInitials = state.user.initials,
             unreadNotifications = state.unreadNotificationCount,
@@ -104,7 +117,7 @@ fun AmberlyApp(
                         onOpenProfile = { navigateToTopLevel(AppRoutes.PROFILE) },
                         onOpenWithdraw = { navController.navigate(AppRoutes.WITHDRAW) },
                         onQuickCategoryClick = { category ->
-                            viewModel.selectTaskCategory(category, simulateLoading = true)
+                            viewModel.selectTaskCategory(category)
                             navigateToTopLevel(AppRoutes.TASKS)
                         },
                         onOpenTask = { taskId -> navController.navigate(AppRoutes.taskDetail(taskId)) },
@@ -118,7 +131,7 @@ fun AmberlyApp(
                         state = state,
                         isWideLayout = isWideLayout,
                         onSearchChange = viewModel::updateTaskSearch,
-                        onSelectCategory = { viewModel.selectTaskCategory(it, simulateLoading = false) },
+                        onSelectCategory = viewModel::selectTaskCategory,
                         onSelectDifficulty = viewModel::selectTaskDifficulty,
                         onSelectSort = viewModel::selectTaskSort,
                         onClearFilters = viewModel::clearTaskFilters,
@@ -170,11 +183,9 @@ fun AmberlyApp(
                         },
                         onStartTask = { id ->
                             viewModel.startTask(id)
-                            viewModel.showMessage("Task started — complete the demo step when ready")
+                            viewModel.showMessage("Task started — submit demo completion when ready")
                         },
-                        onCompleteTask = { id ->
-                            viewModel.completeTask(id)
-                        },
+                        onCompleteTask = viewModel::completeTask,
                     )
                 }
 
@@ -186,6 +197,9 @@ fun AmberlyApp(
                     SurveyScreen(
                         task = state.tasks.firstOrNull { it.id == taskId },
                         currency = state.settings.currency,
+                        savedDraft = state.surveyDrafts[taskId],
+                        onSaveDraft = viewModel::saveSurveyDraft,
+                        onClearDraft = viewModel::clearSurveyDraft,
                         onBack = { navController.popBackStack() },
                         onCompleteSurvey = viewModel::completeTask,
                         onGoToWallet = {
@@ -201,8 +215,10 @@ fun AmberlyApp(
                         onBack = { navController.popBackStack() },
                         onSelectMethod = viewModel::selectPaymentMethod,
                         onAmountChange = viewModel::updateWithdrawalAmount,
-                        onSelectQuickAmount = viewModel::setQuickWithdrawalAmount,
-                        onSubmit = viewModel::submitWithdrawal,
+                        onSelectQuickAmountCents = viewModel::setQuickWithdrawalAmountCents,
+                        onReviewWithdrawal = viewModel::requestWithdrawalReview,
+                        onConfirmWithdrawal = viewModel::confirmWithdrawal,
+                        onRetry = viewModel::retryWithdrawal,
                         onResetState = viewModel::resetWithdrawalState,
                     )
                 }

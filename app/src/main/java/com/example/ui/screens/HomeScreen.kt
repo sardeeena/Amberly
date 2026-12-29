@@ -77,7 +77,7 @@ fun HomeScreen(
     val featured = state.tasks.filter { it.isFeatured }
     val recommended = state.tasks.filter { it.isRecommended }.take(3)
     val recentCompleted = state.transactions
-        .filter { it.status == TransactionStatus.COMPLETED && it.amountUsd > 0 }
+        .filter { it.status == TransactionStatus.COMPLETED && (it.amountCents > 0L || it.pointsDelta > 0) }
         .take(3)
 
     LazyColumn(
@@ -144,13 +144,13 @@ fun HomeScreen(
         item {
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 HomeBalanceHeroCard(
-                    availableBalanceFormatted = CurrencyFormatter.formatMoney(
-                        state.availableBalanceUsd,
+                    availableBalanceFormatted = CurrencyFormatter.formatCents(
+                        state.ledger.availableCashCents,
                         state.settings.currency,
                     ),
-                    pointsFormatted = CurrencyFormatter.formatPoints(state.availablePoints),
-                    pendingFormatted = CurrencyFormatter.formatMoney(
-                        state.pendingBalanceUsd,
+                    pointsFormatted = CurrencyFormatter.formatPoints(state.ledger.availablePoints),
+                    pendingFormatted = CurrencyFormatter.formatCents(
+                        state.ledger.pendingCashCents,
                         state.settings.currency,
                     ),
                     onWithdrawClick = onOpenWithdraw,
@@ -240,7 +240,7 @@ fun HomeScreen(
                 SectionHeader(title = "Next reward milestone")
                 MilestoneCard(
                     milestone = state.nextMilestone,
-                    currentPoints = state.availablePoints,
+                    currentPoints = state.ledger.availablePoints,
                 )
             }
         }

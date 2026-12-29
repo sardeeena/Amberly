@@ -2,10 +2,13 @@ package com.example.data
 
 import androidx.annotation.DrawableRes
 import com.example.R
+import com.example.domain.ExactCurrencyFormatter
+import com.example.domain.RewardGrantType
+import com.example.domain.TaskAvailability
 
 object BrandConfig {
     const val APP_NAME = "Amberly"
-    const val APP_VERSION = "1.0.0"
+    const val APP_VERSION = "1.1.0"
     const val POINTS_PER_DOLLAR = 100
     const val SUPPORT_EMAIL = "hello@amberly.example"
 }
@@ -23,13 +26,6 @@ enum class TaskDifficulty(val label: String) {
     EASY("Easy"),
     MEDIUM("Medium"),
     HARD("Advanced"),
-}
-
-enum class TaskAvailability(val label: String) {
-    AVAILABLE("Available"),
-    LIMITED("Limited spots"),
-    IN_PROGRESS("In progress"),
-    COMPLETED("Completed"),
 }
 
 enum class TaskSortOption(val label: String) {
@@ -52,6 +48,7 @@ data class SurveyQuestion(
     val helperText: String? = null,
     val type: QuestionType,
     val options: List<String> = emptyList(),
+    val required: Boolean = type != QuestionType.SHORT_TEXT,
 )
 
 data class RewardTask(
@@ -60,8 +57,9 @@ data class RewardTask(
     val subtitle: String,
     val description: String,
     val category: TaskCategory,
+    val grantType: RewardGrantType,
     val rewardPoints: Int,
-    val rewardCashUsd: Double,
+    val rewardCashCents: Long,
     val estimatedMinutes: Int,
     val difficulty: TaskDifficulty,
     val availability: TaskAvailability,
@@ -76,6 +74,7 @@ data class RewardTask(
     val spotsLeft: Int? = null,
     val surveyQuestions: List<SurveyQuestion> = emptyList(),
     val addedOrder: Int = 0,
+    val rewardCredited: Boolean = false,
 )
 
 enum class RewardCategory(val label: String) {
@@ -93,7 +92,7 @@ data class RewardItem(
     val category: RewardCategory,
     val description: String,
     val requiredPoints: Int,
-    val valueUsd: Double,
+    val valueCents: Long,
     val isAvailable: Boolean = true,
     val isFeatured: Boolean = false,
     val tag: String? = null,
@@ -113,6 +112,7 @@ enum class TransactionType(val label: String) {
     TASK("Task"),
     SURVEY("Survey"),
     BONUS("Bonus"),
+    REDEMPTION("Redemption"),
     WITHDRAWAL("Withdrawal"),
     ADJUSTMENT("Adjustment"),
 }
@@ -125,13 +125,27 @@ enum class TransactionStatus(val label: String) {
 
 data class WalletTransaction(
     val id: String,
+    val idempotencyKey: String,
     val title: String,
     val subtitle: String,
     val dateLabel: String,
-    val amountUsd: Double,
+    val amountCents: Long,
+    val feeCents: Long = 0L,
     val pointsDelta: Int,
     val type: TransactionType,
     val status: TransactionStatus,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
+data class RewardRedemptionRecord(
+    val id: String,
+    val rewardId: String,
+    val title: String,
+    val provider: String,
+    val pointsSpent: Int,
+    val cashConvertedCents: Long,
+    val dateLabel: String,
+    val createdAtMillis: Long,
 )
 
 data class PaymentMethod(
@@ -140,18 +154,45 @@ data class PaymentMethod(
     val description: String,
     val processingTime: String,
     val feeLabel: String,
-    val feeUsd: Double,
-    val minWithdrawalUsd: Double,
+    val flatFeeCents: Long,
+    val underThresholdCents: Long = 0L,
+    val underThresholdFeeCents: Long = 0L,
+    val minWithdrawalCents: Long,
+    val maxWithdrawalCents: Long,
     val iconKey: String,
 )
 
-sealed class WithdrawalState {
-    data object Idle : WithdrawalState()
-    data class InvalidAmount(val message: String) : WithdrawalState()
-    data class InsufficientBalance(val availableUsd: Double, val requestedUsd: Double) : WithdrawalState()
-    data object Pending : WithdrawalState()
-    data class Success(val amountUsd: Double, val methodName: String, val referenceCode: String) : WithdrawalState()
-    data class Failed(val reason: String) : WithdrawalState()
+sealed interface WithdrawalState {
+    data object Idle : WithdrawalState
+    data class Confirming(
+        val methodId: String,
+        val methodName: String,
+        val amountCents: Long,
+        val feeCents: Long,
+        val totalDebitCents: Long,
+        val processingTime: String,
+    ) : WithdrawalState
+
+    data class InvalidAmount(val message: String) : WithdrawalState
+    data class InsufficientBalance(
+        val availableCents: Long,
+        val requestedCents: Long,
+        val message: String,
+    ) : WithdrawalState
+
+    data object Pending : WithdrawalState
+    data class Success(
+        val amountCents: Long,
+        val feeCents: Long,
+        val methodName: String,
+        val referenceCode: String,
+    ) : WithdrawalState
+
+    data class Failed(
+        val reason: String,
+        val methodId: String,
+        val amountInput: String,
+    ) : WithdrawalState
 }
 
 enum class NotificationCategory(val label: String) {
@@ -171,6 +212,7 @@ data class AppNotification(
     val description: String,
     val timestamp: String,
     val isUnread: Boolean,
+    val createdAtMillis: Long = System.currentTimeMillis(),
 )
 
 data class UserProfile(
@@ -183,8 +225,6 @@ data class UserProfile(
     val completedTasks: Int,
     val completedSurveys: Int,
     val streakDays: Int,
-    val lifetimePoints: Int,
-    val lifetimeEarningsUsd: Double,
 )
 
 data class FaqItem(
@@ -213,35 +253,13 @@ data class AppSettings(
     val darkMode: Boolean = false,
 )
 
+/**
+ * Compatibility facade delegating to ExactCurrencyFormatter (integer cents + BigDecimal).
+ */
 object CurrencyFormatter {
-    fun formatMoney(amountUsd: Double, currency: AppCurrency, showSign: Boolean = false): String {
-        val converted = amountUsd * currency.rateFromUsd
-        val absVal = kotlin.math.abs(converted)
-        val formatted = String.format(java.util.Locale.US, "%,.2f", absVal)
-        val sign = when {
-            converted < -0.0001 -> "-"
-            showSign && converted > 0.0001 -> "+"
-            else -> ""
-        }
-        return "$sign${currency.symbol}$formatted"
-    }
+    fun formatCents(amountCents: Long, currency: AppCurrency, showSign: Boolean = false): String =
+        ExactCurrencyFormatter.formatCents(amountCents, currency, showSign)
 
-    fun formatPoints(points: Int, showSign: Boolean = false): String {
-        val formatted = String.format(java.util.Locale.US, "%,d", kotlin.math.abs(points))
-        val sign = when {
-            points < 0 -> "-"
-            showSign && points > 0 -> "+"
-            else -> ""
-        }
-        return "$sign$formatted pts"
-    }
-}
-
-object TaskImageLookup {
-    fun forCategory(category: TaskCategory): Int = when (category) {
-        TaskCategory.SURVEYS -> R.drawable.img_task_survey
-        TaskCategory.OFFERS, TaskCategory.TASKS -> R.drawable.img_task_shopping
-        TaskCategory.GAMES, TaskCategory.CHALLENGES -> R.drawable.img_task_games
-        TaskCategory.ALL -> R.drawable.img_balance_reward
-    }
+    fun formatPoints(points: Int, showSign: Boolean = false): String =
+        ExactCurrencyFormatter.formatPoints(points, showSign)
 }

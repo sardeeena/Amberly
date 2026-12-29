@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +25,7 @@ import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Coffee
 import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.NorthEast
 import androidx.compose.material.icons.outlined.Poll
 import androidx.compose.material.icons.outlined.RadioButtonChecked
@@ -46,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,10 +57,11 @@ import com.example.data.PaymentMethod
 import com.example.data.RewardItem
 import com.example.data.RewardMilestone
 import com.example.data.RewardTask
-import com.example.data.TaskAvailability
 import com.example.data.TransactionStatus
 import com.example.data.TransactionType
 import com.example.data.WalletTransaction
+import com.example.domain.RewardGrantType
+import com.example.domain.TaskAvailability
 import com.example.ui.theme.AmberlyThemeDefaults
 import com.example.ui.theme.tabular
 
@@ -70,13 +73,22 @@ fun TaskCard(
     modifier: Modifier = Modifier,
 ) {
     val ext = AmberlyThemeDefaults.colors
-    val isCompleted = task.availability == TaskAvailability.COMPLETED
+    val isCompleted = task.availability.isTerminalSuccess
+
+    val rewardLabel = when (task.grantType) {
+        RewardGrantType.POINTS_ONLY -> "+${task.rewardPoints} pts"
+        RewardGrantType.CASH_ONLY -> CurrencyFormatter.formatCents(task.rewardCashCents, currency, showSign = true)
+        RewardGrantType.POINTS_AND_CASH -> "+${task.rewardPoints} pts · ${CurrencyFormatter.formatCents(task.rewardCashCents, currency)}"
+    }
 
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .testTag("task_card_${task.id}"),
+            .testTag("task_card_${task.id}")
+            .semantics {
+                contentDescription = "${task.title}, ${task.category.label}, ${task.availability.label}, reward $rewardLabel, ${task.estimatedMinutes} minutes"
+            },
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, ext.border),
@@ -120,12 +132,18 @@ fun TaskCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.weight(1f))
-                        if (isCompleted) {
-                            StatusBadge(label = "Done", tone = BadgeTone.SUCCESS)
-                        } else if (task.availability == TaskAvailability.LIMITED) {
-                            StatusBadge(label = "${task.spotsLeft ?: 5} left", tone = BadgeTone.WARNING)
-                        } else if (task.availability == TaskAvailability.IN_PROGRESS) {
-                            StatusBadge(label = "Active", tone = BadgeTone.ACCENT)
+                        when (task.availability) {
+                            TaskAvailability.COMPLETED, TaskAvailability.APPROVED ->
+                                StatusBadge(label = "Completed", tone = BadgeTone.SUCCESS)
+                            TaskAvailability.UNDER_REVIEW, TaskAvailability.SUBMITTED ->
+                                StatusBadge(label = "In review", tone = BadgeTone.WARNING)
+                            TaskAvailability.REJECTED ->
+                                StatusBadge(label = "Rejected", tone = BadgeTone.ERROR)
+                            TaskAvailability.LIMITED ->
+                                StatusBadge(label = "${task.spotsLeft ?: 5} left", tone = BadgeTone.WARNING)
+                            TaskAvailability.IN_PROGRESS, TaskAvailability.STARTED ->
+                                StatusBadge(label = "Active", tone = BadgeTone.ACCENT)
+                            TaskAvailability.AVAILABLE -> Unit
                         }
                     }
 
@@ -154,7 +172,7 @@ fun TaskCard(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -172,20 +190,21 @@ fun TaskCard(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Text(
-                                text = CurrencyFormatter.formatMoney(task.rewardCashUsd, currency),
-                                style = MaterialTheme.typography.labelMedium.tabular(),
-                                color = ext.success,
-                            )
+                            StatusBadge(label = task.grantType.label, tone = BadgeTone.NEUTRAL)
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "+${task.rewardPoints} pts",
-                                style = MaterialTheme.typography.labelLarge.tabular(),
-                                color = if (isCompleted) ext.mutedText else MaterialTheme.colorScheme.primary,
+                                text = rewardLabel,
+                                style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                                color = when {
+                                    isCompleted -> ext.mutedText
+                                    task.grantType == RewardGrantType.CASH_ONLY -> ext.success
+                                    else -> MaterialTheme.colorScheme.secondary
+                                },
+                                maxLines = 1,
                             )
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
@@ -217,6 +236,11 @@ fun FeaturedOpportunityCard(
     modifier: Modifier = Modifier,
 ) {
     val ext = AmberlyThemeDefaults.colors
+    val badgeText = when (task.grantType) {
+        RewardGrantType.POINTS_ONLY -> "+${task.rewardPoints} pts"
+        RewardGrantType.CASH_ONLY -> CurrencyFormatter.formatCents(task.rewardCashCents, currency, showSign = true)
+        RewardGrantType.POINTS_AND_CASH -> "+${task.rewardPoints} pts"
+    }
     Surface(
         onClick = onClick,
         modifier = modifier.width(256.dp),
@@ -252,10 +276,10 @@ fun FeaturedOpportunityCard(
                         .align(Alignment.BottomEnd)
                         .padding(10.dp),
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (task.grantType == RewardGrantType.CASH_ONLY) ext.success else MaterialTheme.colorScheme.primary,
                 ) {
                     Text(
-                        text = "+${task.rewardPoints} pts",
+                        text = badgeText,
                         style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -284,9 +308,17 @@ fun FeaturedOpportunityCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = CurrencyFormatter.formatMoney(task.rewardCashUsd, currency),
-                        style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.SemiBold),
-                        color = ext.success,
+                        text = if (task.grantType == RewardGrantType.POINTS_AND_CASH) {
+                            "+${CurrencyFormatter.formatCents(task.rewardCashCents, currency)} bonus"
+                        } else {
+                            task.grantType.label
+                        },
+                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontWeight = FontWeight.SemiBold),
+                        color = if (task.grantType == RewardGrantType.POINTS_ONLY) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            ext.success
+                        },
                     )
                 }
             }
@@ -380,13 +412,13 @@ fun RewardCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Est. value ${CurrencyFormatter.formatMoney(reward.valueUsd, currency)}",
+                        text = "Est. value ${CurrencyFormatter.formatCents(reward.valueCents, currency)}",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 when {
-                    isRedeemed -> StatusBadge(label = "Redeemed (preview)", tone = BadgeTone.SUCCESS)
+                    isRedeemed -> StatusBadge(label = "Redeemed", tone = BadgeTone.SUCCESS)
                     canAfford -> PrimaryButton(
                         text = "Redeem",
                         onClick = onRedeemClick,
@@ -410,23 +442,33 @@ fun TransactionRow(
     modifier: Modifier = Modifier,
 ) {
     val ext = AmberlyThemeDefaults.colors
-    val isPositive = transaction.amountUsd >= 0
-    val icon = when (transaction.type) {
-        TransactionType.SURVEY -> Icons.Outlined.Poll
-        TransactionType.TASK -> Icons.Outlined.Assignment
-        TransactionType.BONUS -> Icons.Outlined.Stars
-        TransactionType.WITHDRAWAL -> Icons.Outlined.NorthEast
-        TransactionType.ADJUSTMENT -> Icons.Outlined.Tune
-        TransactionType.ALL -> Icons.Outlined.SouthWest
+    val hasCash = transaction.amountCents != 0L
+    val hasPoints = transaction.pointsDelta != 0
+    val isPositiveCash = transaction.amountCents > 0L
+
+    val icon = when (transaction.status) {
+        TransactionStatus.FAILED -> Icons.Outlined.ErrorOutline
+        TransactionStatus.PENDING -> Icons.Outlined.Schedule
+        TransactionStatus.COMPLETED -> when (transaction.type) {
+            TransactionType.SURVEY -> Icons.Outlined.Poll
+            TransactionType.TASK -> Icons.Outlined.Assignment
+            TransactionType.BONUS -> Icons.Outlined.Stars
+            TransactionType.REDEMPTION -> Icons.Outlined.CardGiftcard
+            TransactionType.WITHDRAWAL -> Icons.Outlined.NorthEast
+            TransactionType.ADJUSTMENT -> Icons.Outlined.Tune
+            TransactionType.ALL -> Icons.Outlined.SouthWest
+        }
     }
     val iconBg = when {
+        transaction.status == TransactionStatus.FAILED -> ext.errorSoft
         transaction.status == TransactionStatus.PENDING -> ext.warningSoft
-        isPositive -> ext.successSoft
+        isPositiveCash || transaction.pointsDelta > 0 -> ext.successSoft
         else -> ext.secondaryBackground
     }
     val iconTint = when {
+        transaction.status == TransactionStatus.FAILED -> ext.error
         transaction.status == TransactionStatus.PENDING -> ext.onWarningSoft
-        isPositive -> ext.success
+        isPositiveCash || transaction.pointsDelta > 0 -> ext.success
         else -> MaterialTheme.colorScheme.onSurface
     }
     val statusTone = when (transaction.status) {
@@ -435,10 +477,20 @@ fun TransactionRow(
         TransactionStatus.FAILED -> BadgeTone.ERROR
     }
 
+    val amountLabel = when {
+        transaction.status == TransactionStatus.FAILED -> "$0.00"
+        hasCash -> CurrencyFormatter.formatCents(transaction.amountCents, currency, showSign = true)
+        hasPoints -> CurrencyFormatter.formatPoints(transaction.pointsDelta, showSign = true)
+        else -> "$0.00"
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .padding(vertical = 12.dp)
+            .semantics {
+                contentDescription = "${transaction.title}, ${transaction.status.label}, $amountLabel, ${transaction.dateLabel}"
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -451,7 +503,7 @@ fun TransactionRow(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = transaction.status.label,
                 tint = iconTint,
                 modifier = Modifier.size(20.dp),
             )
@@ -471,14 +523,22 @@ fun TransactionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (hasCash && hasPoints) {
+                Text(
+                    text = CurrencyFormatter.formatPoints(transaction.pointsDelta, showSign = true),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                text = CurrencyFormatter.formatMoney(transaction.amountUsd, currency, showSign = true),
+                text = amountLabel,
                 style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
                 color = when {
+                    transaction.status == TransactionStatus.FAILED -> ext.error
                     transaction.status == TransactionStatus.PENDING -> ext.onWarningSoft
-                    isPositive -> ext.success
+                    isPositiveCash || (!hasCash && transaction.pointsDelta > 0) -> ext.success
                     else -> MaterialTheme.colorScheme.onSurface
                 },
             )
@@ -506,7 +566,10 @@ fun PaymentMethodCard(
         onClick = onSelect,
         modifier = modifier
             .fillMaxWidth()
-            .testTag("payment_method_${method.id}"),
+            .testTag("payment_method_${method.id}")
+            .semantics {
+                contentDescription = "${method.name}, ${method.processingTime}, minimum ${CurrencyFormatter.formatCents(method.minWithdrawalCents, currency)}, fee ${method.feeLabel}, ${if (selected) "selected" else "not selected"}"
+            },
         shape = RoundedCornerShape(16.dp),
         color = if (selected) ext.accentSoft else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
@@ -540,7 +603,7 @@ fun PaymentMethodCard(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "${method.processingTime} · Min ${CurrencyFormatter.formatMoney(method.minWithdrawalUsd, currency)}",
+                    text = "${method.processingTime} · Min ${CurrencyFormatter.formatCents(method.minWithdrawalCents, currency)}",
                     style = MaterialTheme.typography.bodySmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -603,7 +666,7 @@ fun MilestoneCard(
                 if (unlocked) {
                     Icon(
                         imageVector = Icons.Outlined.CheckCircle,
-                        contentDescription = "Unlocked",
+                        contentDescription = "Milestone reached",
                         tint = ext.success,
                         modifier = Modifier.size(22.dp),
                     )

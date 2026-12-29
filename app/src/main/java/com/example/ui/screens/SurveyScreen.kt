@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.HorizontalDivider
@@ -36,7 +38,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -51,7 +55,12 @@ import com.example.data.AppCurrency
 import com.example.data.CurrencyFormatter
 import com.example.data.QuestionType
 import com.example.data.RewardTask
+import com.example.data.local.PersistedSurveyDraft
+import com.example.domain.SurveyDraftAnswers
+import com.example.domain.SurveyValidationResult
+import com.example.domain.SurveyValidator
 import com.example.ui.components.AmberlyProgressBar
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SecondaryButton
 import com.example.ui.components.SubScreenHeader
@@ -62,6 +71,9 @@ import com.example.ui.theme.tabular
 fun SurveyScreen(
     task: RewardTask?,
     currency: AppCurrency,
+    savedDraft: PersistedSurveyDraft?,
+    onSaveDraft: (taskId: String, stepIndex: Int, answers: SurveyDraftAnswers) -> Unit,
+    onClearDraft: (taskId: String) -> Unit,
     onBack: () -> Unit,
     onCompleteSurvey: (String) -> Unit,
     onGoToWallet: () -> Unit,
@@ -79,13 +91,27 @@ fun SurveyScreen(
     }
 
     val questions = task.surveyQuestions
-    var currentIndex by remember { mutableIntStateOf(0) }
-    var isComplete by remember { mutableStateOf(false) }
+    var currentIndex by remember(task.id, savedDraft?.taskId) {
+        mutableIntStateOf((savedDraft?.currentStepIndex ?: 0).coerceIn(0, questions.lastIndex))
+    }
+    var answers by remember(task.id, savedDraft?.taskId) {
+        mutableStateOf(savedDraft?.answers ?: SurveyDraftAnswers())
+    }
+    var validationError by remember { mutableStateOf<String?>(null) }
+    var isComplete by remember { mutableStateOf(task.rewardCredited) }
+    var showExitDialog by remember { mutableStateOf(false) }
 
-    val singleAnswers = remember { mutableStateMapOf<String, String>() }
-    val multiAnswers = remember { mutableStateMapOf<String, Set<String>>() }
-    val ratingAnswers = remember { mutableStateMapOf<String, Int>() }
-    val textAnswers = remember { mutableStateMapOf<String, String>() }
+    val handleBackRequest = {
+        if (!isComplete && answers.hasAnyAnswer) {
+            showExitDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = !isComplete && answers.hasAnyAnswer) {
+        showExitDialog = true
+    }
 
     if (isComplete) {
         Column(
@@ -118,8 +144,15 @@ fun SurveyScreen(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Spacer(Modifier.height(8.dp))
+            val rewardSummary = if (task.rewardCashCents > 0L && task.rewardPoints > 0) {
+                "+${task.rewardPoints} pts and ${CurrencyFormatter.formatCents(task.rewardCashCents, currency)}"
+            } else if (task.rewardCashCents > 0L) {
+                CurrencyFormatter.formatCents(task.rewardCashCents, currency)
+            } else {
+                "+${task.rewardPoints} pts"
+            }
             Text(
-                text = "Thanks for sharing your feedback. In this visual prototype, we added +${task.rewardPoints} pts (${CurrencyFormatter.formatMoney(task.rewardCashUsd, currency)}) to your sample wallet.",
+                text = "Thanks for sharing your feedback. We recorded $rewardSummary in your local prototype wallet.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -143,12 +176,6 @@ fun SurveyScreen(
 
     val question = questions[currentIndex]
     val progress = (currentIndex + 1).toFloat() / questions.size.toFloat()
-    val canAdvance = when (question.type) {
-        QuestionType.SINGLE_CHOICE -> singleAnswers[question.id] != null
-        QuestionType.MULTI_CHOICE -> !multiAnswers[question.id].isNullOrEmpty()
-        QuestionType.RATING_SCALE -> ratingAnswers[question.id] != null
-        QuestionType.SHORT_TEXT -> true // optional free response
-    }
     val isLastStep = currentIndex == questions.lastIndex
 
     Column(
@@ -159,8 +186,8 @@ fun SurveyScreen(
     ) {
         SubScreenHeader(
             title = task.title,
-            subtitle = "Question ${currentIndex + 1} of ${questions.size}",
-            onBack = onBack,
+            subtitle = "Question ${currentIndex + 1} of ${questions.size} · Saved locally",
+            onBack = handleBackRequest,
         )
 
         AmberlyProgressBar(
@@ -174,7 +201,37 @@ fun SurveyScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (validationError != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ext.errorSoft,
+                    border = BorderStroke(1.dp, ext.error.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = "Validation error",
+                            tint = ext.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = validationError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.onErrorSoft,
+                        )
+                    }
+                }
+            }
+
             AnimatedContent(
                 targetState = question,
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -188,7 +245,7 @@ fun SurveyScreen(
                                 QuestionType.MULTI_CHOICE -> "Multiple choice"
                                 QuestionType.RATING_SCALE -> "Rating scale"
                                 QuestionType.SHORT_TEXT -> "Open feedback"
-                            },
+                            } + if (q.required) " · Required" else " · Optional",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.secondary,
                         )
@@ -210,9 +267,16 @@ fun SurveyScreen(
                         QuestionType.SINGLE_CHOICE -> {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 q.options.forEach { option ->
-                                    val selected = singleAnswers[q.id] == option
+                                    val selected = answers.singleAnswers[q.id] == option
                                     Surface(
-                                        onClick = { singleAnswers[q.id] = option },
+                                        onClick = {
+                                            val updated = answers.copy(
+                                                singleAnswers = answers.singleAnswers + (q.id to option),
+                                            )
+                                            answers = updated
+                                            validationError = null
+                                            onSaveDraft(task.id, currentIndex, updated)
+                                        },
                                         shape = RoundedCornerShape(14.dp),
                                         color = if (selected) ext.accentSoft else MaterialTheme.colorScheme.surface,
                                         border = BorderStroke(
@@ -228,7 +292,7 @@ fun SurveyScreen(
                                         ) {
                                             Icon(
                                                 imageVector = if (selected) Icons.Outlined.RadioButtonChecked else Icons.Outlined.RadioButtonUnchecked,
-                                                contentDescription = null,
+                                                contentDescription = if (selected) "Selected" else "Not selected",
                                                 tint = if (selected) MaterialTheme.colorScheme.primary else ext.mutedText,
                                             )
                                             Text(
@@ -243,17 +307,19 @@ fun SurveyScreen(
                         }
 
                         QuestionType.MULTI_CHOICE -> {
-                            val selectedSet = multiAnswers[q.id].orEmpty()
+                            val selectedSet = answers.multiAnswers[q.id].orEmpty()
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 q.options.forEach { option ->
                                     val selected = option in selectedSet
                                     Surface(
                                         onClick = {
-                                            multiAnswers[q.id] = if (selected) {
-                                                selectedSet - option
-                                            } else {
-                                                selectedSet + option
-                                            }
+                                            val newSet = if (selected) selectedSet - option else selectedSet + option
+                                            val updated = answers.copy(
+                                                multiAnswers = answers.multiAnswers + (q.id to newSet),
+                                            )
+                                            answers = updated
+                                            validationError = null
+                                            onSaveDraft(task.id, currentIndex, updated)
                                         },
                                         shape = RoundedCornerShape(14.dp),
                                         color = if (selected) ext.accentSoft else MaterialTheme.colorScheme.surface,
@@ -270,7 +336,7 @@ fun SurveyScreen(
                                         ) {
                                             Icon(
                                                 imageVector = if (selected) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
-                                                contentDescription = null,
+                                                contentDescription = if (selected) "Checked" else "Unchecked",
                                                 tint = if (selected) MaterialTheme.colorScheme.primary else ext.mutedText,
                                             )
                                             Text(
@@ -285,7 +351,7 @@ fun SurveyScreen(
                         }
 
                         QuestionType.RATING_SCALE -> {
-                            val selectedRating = ratingAnswers[q.id]
+                            val selectedRating = answers.ratingAnswers[q.id]
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -293,7 +359,14 @@ fun SurveyScreen(
                                 (1..5).forEach { value ->
                                     val selected = selectedRating == value
                                     Surface(
-                                        onClick = { ratingAnswers[q.id] = value },
+                                        onClick = {
+                                            val updated = answers.copy(
+                                                ratingAnswers = answers.ratingAnswers + (q.id to value),
+                                            )
+                                            answers = updated
+                                            validationError = null
+                                            onSaveDraft(task.id, currentIndex, updated)
+                                        },
                                         shape = RoundedCornerShape(14.dp),
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                                         border = BorderStroke(
@@ -317,10 +390,23 @@ fun SurveyScreen(
                         }
 
                         QuestionType.SHORT_TEXT -> {
+                            val textVal = answers.textAnswers[q.id].orEmpty()
                             OutlinedTextField(
-                                value = textAnswers[q.id].orEmpty(),
-                                onValueChange = { textAnswers[q.id] = it },
+                                value = textVal,
+                                onValueChange = { next ->
+                                    if (next.length <= SurveyValidator.MAX_SHORT_TEXT_LENGTH) {
+                                        val updated = answers.copy(
+                                            textAnswers = answers.textAnswers + (q.id to next),
+                                        )
+                                        answers = updated
+                                        validationError = null
+                                        onSaveDraft(task.id, currentIndex, updated)
+                                    }
+                                },
                                 placeholder = { Text("Share a quick thought...") },
+                                supportingText = {
+                                    Text("${textVal.length}/${SurveyValidator.MAX_SHORT_TEXT_LENGTH}")
+                                },
                                 minLines = 4,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -348,7 +434,14 @@ fun SurveyScreen(
                 ) {
                     SecondaryButton(
                         text = "Previous",
-                        onClick = { if (currentIndex > 0) currentIndex-- },
+                        onClick = {
+                            if (currentIndex > 0) {
+                                val nextStep = currentIndex - 1
+                                currentIndex = nextStep
+                                validationError = null
+                                onSaveDraft(task.id, nextStep, answers)
+                            }
+                        },
                         enabled = currentIndex > 0,
                         modifier = Modifier.weight(1f),
                         testTag = "survey_previous_button",
@@ -356,19 +449,52 @@ fun SurveyScreen(
                     PrimaryButton(
                         text = if (isLastStep) "Submit" else "Next",
                         onClick = {
+                            val stepCheck = SurveyValidator.validateQuestion(question, answers)
+                            if (stepCheck is SurveyValidationResult.MissingAnswer) {
+                                validationError = stepCheck.message
+                                return@PrimaryButton
+                            }
                             if (isLastStep) {
+                                val allCheck = SurveyValidator.validateAll(questions, answers)
+                                if (allCheck is SurveyValidationResult.MissingAnswer) {
+                                    validationError = allCheck.message
+                                    val missingIdx = questions.indexOfFirst { it.id == allCheck.questionId }
+                                    if (missingIdx >= 0) currentIndex = missingIdx
+                                    return@PrimaryButton
+                                }
                                 onCompleteSurvey(task.id)
                                 isComplete = true
                             } else {
-                                currentIndex++
+                                val nextStep = currentIndex + 1
+                                currentIndex = nextStep
+                                validationError = null
+                                onSaveDraft(task.id, nextStep, answers)
                             }
                         },
-                        enabled = canAdvance,
                         modifier = Modifier.weight(1f),
                         testTag = "survey_next_button",
                     )
                 }
             }
         }
+    }
+
+    if (showExitDialog) {
+        ConfirmActionDialog(
+            title = "Leave survey for now?",
+            body = "Your answers are saved automatically on this device so you can resume anytime, or discard them to start fresh.",
+            confirmLabel = "Save & exit",
+            dismissLabel = "Discard draft",
+            onConfirm = {
+                onSaveDraft(task.id, currentIndex, answers)
+                showExitDialog = false
+                onBack()
+            },
+            onDismiss = {
+                onClearDraft(task.id)
+                showExitDialog = false
+                onBack()
+            },
+        )
     }
 }

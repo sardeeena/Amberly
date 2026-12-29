@@ -75,7 +75,7 @@ import com.example.ui.theme.tabular
 @Composable
 fun AdaptiveAppShell(
     currentRoute: String?,
-    availableBalanceUsd: Double,
+    availableBalanceCents: Long,
     currency: AppCurrency,
     userInitials: String,
     unreadNotifications: Int,
@@ -117,7 +117,7 @@ fun AdaptiveAppShell(
                         snackbarHost = { AmberlySnackbarHost(snackbarHostState) },
                         topBar = {
                             DesktopTopHeader(
-                                availableBalanceUsd = availableBalanceUsd,
+                                availableBalanceCents = availableBalanceCents,
                                 currency = currency,
                                 userInitials = userInitials,
                                 unreadNotifications = unreadNotifications,
@@ -420,7 +420,7 @@ private fun CollapsibleDesktopSidebar(
 
 @Composable
 private fun DesktopTopHeader(
-    availableBalanceUsd: Double,
+    availableBalanceCents: Long,
     currency: AppCurrency,
     userInitials: String,
     unreadNotifications: Int,
@@ -449,12 +449,12 @@ private fun DesktopTopHeader(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Balance",
+                        text = "Cash",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = CurrencyFormatter.formatMoney(availableBalanceUsd, currency),
+                        text = CurrencyFormatter.formatCents(availableBalanceCents, currency),
                         style = MaterialTheme.typography.labelLarge.tabular(),
                         color = MaterialTheme.colorScheme.onSurface,
                     )

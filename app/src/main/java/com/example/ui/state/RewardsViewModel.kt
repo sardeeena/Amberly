@@ -1,47 +1,55 @@
 package com.example.ui.state
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppCurrency
 import com.example.data.AppNotification
 import com.example.data.AppSettings
-import com.example.data.BrandConfig
 import com.example.data.MockRepository
 import com.example.data.NotificationCategory
 import com.example.data.PaymentMethod
 import com.example.data.RewardCategory
 import com.example.data.RewardItem
 import com.example.data.RewardMilestone
+import com.example.data.RewardRedemptionRecord
 import com.example.data.RewardTask
-import com.example.data.TaskAvailability
 import com.example.data.TaskCategory
 import com.example.data.TaskDifficulty
 import com.example.data.TaskSortOption
-import com.example.data.TransactionStatus
 import com.example.data.TransactionType
 import com.example.data.UserProfile
 import com.example.data.WalletTransaction
 import com.example.data.WithdrawalState
-import kotlinx.coroutines.delay
+import com.example.data.local.AmberlyRepository
+import com.example.data.local.PersistedSurveyDraft
+import com.example.domain.ExactCurrencyFormatter
+import com.example.domain.FinancialCalculator
+import com.example.domain.LedgerOperationResult
+import com.example.domain.SurveyDraftAnswers
+import com.example.domain.TaskAvailability
+import com.example.domain.WalletLedgerSnapshot
+import com.example.domain.WithdrawalValidationResult
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.max
-import kotlin.math.roundToInt
+import java.util.UUID
 
 data class RewardsUiState(
     val user: UserProfile = MockRepository.initialUser,
-    val availableBalanceUsd: Double = 42.80,
-    val pendingBalanceUsd: Double = 12.40,
-    val availablePoints: Int = 4_280,
+    val ledger: WalletLedgerSnapshot = MockRepository.initialLedger,
     val tasks: List<RewardTask> = MockRepository.initialTasks,
     val rewards: List<RewardItem> = MockRepository.initialRewards,
     val milestones: List<RewardMilestone> = MockRepository.initialMilestones,
     val transactions: List<WalletTransaction> = MockRepository.initialTransactions,
+    val redemptions: List<RewardRedemptionRecord> = emptyList(),
     val paymentMethods: List<PaymentMethod> = MockRepository.paymentMethods,
     val notifications: List<AppNotification> = MockRepository.initialNotifications,
+    val surveyDrafts: Map<String, PersistedSurveyDraft> = emptyMap(),
     val settings: AppSettings = AppSettings(),
     // Tasks screen filters
     val taskSearchQuery: String = "",
@@ -51,7 +59,6 @@ data class RewardsUiState(
     val isTasksLoading: Boolean = false,
     // Rewards screen filters
     val selectedRewardCategory: RewardCategory = RewardCategory.ALL,
-    val redeemedRewardIds: Set<String> = emptySet(),
     // Wallet filters
     val selectedTransactionType: TransactionType = TransactionType.ALL,
     // Notifications filters
@@ -60,14 +67,19 @@ data class RewardsUiState(
     val selectedPaymentMethodId: String = MockRepository.paymentMethods.first().id,
     val withdrawalAmountInput: String = "15.00",
     val withdrawalState: WithdrawalState = WithdrawalState.Idle,
-    // Active toast/snackbar feedback
+    val isWithdrawalInFlight: Boolean = false,
+    // Transient feedback
     val snackbarMessage: String? = null,
+    val isInitialized: Boolean = false,
 ) {
     val unreadNotificationCount: Int
         get() = notifications.count { it.isUnread }
 
+    val redeemedRewardIds: Set<String>
+        get() = redemptions.map { it.rewardId }.toSet()
+
     val nextMilestone: RewardMilestone
-        get() = milestones.firstOrNull { availablePoints < it.targetPoints } ?: milestones.last()
+        get() = milestones.firstOrNull { ledger.availablePoints < it.targetPoints } ?: milestones.last()
 
     val selectedPaymentMethod: PaymentMethod
         get() = paymentMethods.firstOrNull { it.id == selectedPaymentMethodId } ?: paymentMethods.first()
@@ -88,10 +100,13 @@ data class RewardsUiState(
                 TaskSortOption.RECOMMENDED -> base.sortedWith(
                     compareByDescending<RewardTask> { it.isFeatured }
                         .thenByDescending { it.isRecommended }
-                        .thenBy { it.availability == TaskAvailability.COMPLETED }
+                        .thenBy { it.availability.isTerminalSuccess }
                         .thenBy { it.addedOrder }
                 )
-                TaskSortOption.HIGHEST_REWARD -> base.sortedByDescending { it.rewardPoints }
+                TaskSortOption.HIGHEST_REWARD -> base.sortedWith(
+                    compareByDescending<RewardTask> { it.rewardCashCents }
+                        .thenByDescending { it.rewardPoints }
+                )
                 TaskSortOption.SHORTEST_TIME -> base.sortedBy { it.estimatedMinutes }
                 TaskSortOption.NEWEST -> base.sortedByDescending { it.addedOrder }
             }
@@ -117,35 +132,110 @@ data class RewardsUiState(
         }
 }
 
-class RewardsViewModel : ViewModel() {
+private data class TransientUiState(
+    val taskSearchQuery: String = "",
+    val selectedTaskCategory: TaskCategory = TaskCategory.ALL,
+    val selectedDifficulty: TaskDifficulty? = null,
+    val selectedSort: TaskSortOption = TaskSortOption.RECOMMENDED,
+    val selectedRewardCategory: RewardCategory = RewardCategory.ALL,
+    val selectedTransactionType: TransactionType = TransactionType.ALL,
+    val selectedNotificationCategory: NotificationCategory = NotificationCategory.ALL,
+    val selectedPaymentMethodId: String = MockRepository.paymentMethods.first().id,
+    val withdrawalAmountInput: String = "15.00",
+    val withdrawalState: WithdrawalState = WithdrawalState.Idle,
+    val isWithdrawalInFlight: Boolean = false,
+    val snackbarMessage: String? = null,
+    val isInitialized: Boolean = false,
+)
 
-    private val _uiState = MutableStateFlow(RewardsUiState())
-    val uiState: StateFlow<RewardsUiState> = _uiState.asStateFlow()
+class RewardsViewModel(
+    private val repository: AmberlyRepository,
+) : ViewModel() {
 
-    fun getTaskById(taskId: String): RewardTask? =
-        _uiState.value.tasks.firstOrNull { it.id == taskId }
+    private val transient = MutableStateFlow(TransientUiState())
 
-    fun updateTaskSearch(query: String) {
-        _uiState.update { it.copy(taskSearchQuery = query) }
-    }
+    private var activeWithdrawalKey: String? = null
+    private val inFlightTaskIds = mutableSetOf<String>()
+    private val inFlightRewardIds = mutableSetOf<String>()
 
-    fun selectTaskCategory(category: TaskCategory, simulateLoading: Boolean = false) {
-        _uiState.update { it.copy(selectedTaskCategory = category) }
-        if (simulateLoading) {
-            triggerTasksSkeleton()
+    init {
+        viewModelScope.launch {
+            repository.ensureSeeded()
+            transient.update { it.copy(isInitialized = true) }
         }
     }
 
+    val uiState: StateFlow<RewardsUiState> = combine(
+        combine(
+            repository.walletFlow,
+            repository.tasksFlow,
+            repository.transactionsFlow,
+            repository.redemptionsFlow,
+        ) { wallet, tasks, transactions, redemptions ->
+            Quad(wallet, tasks, transactions, redemptions)
+        },
+        combine(
+            repository.surveyDraftsFlow,
+            repository.notificationsFlow,
+            repository.settingsFlow,
+            transient,
+        ) { drafts, notifications, settings, ui ->
+            Quad(drafts, notifications, settings, ui)
+        },
+    ) { dbPart, uiPart ->
+        val (wallet, tasks, transactions, redemptions) = dbPart
+        val (drafts, notifications, settings, ui) = uiPart
+        RewardsUiState(
+            user = MockRepository.initialUser.copy(
+                completedTasks = wallet.completedTasksCount,
+                completedSurveys = wallet.completedSurveysCount,
+                streakDays = wallet.streakDays,
+            ),
+            ledger = wallet.ledger,
+            tasks = tasks,
+            transactions = transactions,
+            redemptions = redemptions,
+            notifications = notifications,
+            surveyDrafts = drafts,
+            settings = settings,
+            taskSearchQuery = ui.taskSearchQuery,
+            selectedTaskCategory = ui.selectedTaskCategory,
+            selectedDifficulty = ui.selectedDifficulty,
+            selectedSort = ui.selectedSort,
+            selectedRewardCategory = ui.selectedRewardCategory,
+            selectedTransactionType = ui.selectedTransactionType,
+            selectedNotificationCategory = ui.selectedNotificationCategory,
+            selectedPaymentMethodId = ui.selectedPaymentMethodId,
+            withdrawalAmountInput = ui.withdrawalAmountInput,
+            withdrawalState = ui.withdrawalState,
+            isWithdrawalInFlight = ui.isWithdrawalInFlight,
+            snackbarMessage = ui.snackbarMessage,
+            isInitialized = ui.isInitialized,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = RewardsUiState(),
+    )
+
+    fun updateTaskSearch(query: String) {
+        transient.update { it.copy(taskSearchQuery = query) }
+    }
+
+    fun selectTaskCategory(category: TaskCategory) {
+        transient.update { it.copy(selectedTaskCategory = category) }
+    }
+
     fun selectTaskDifficulty(difficulty: TaskDifficulty?) {
-        _uiState.update { it.copy(selectedDifficulty = difficulty) }
+        transient.update { it.copy(selectedDifficulty = difficulty) }
     }
 
     fun selectTaskSort(sort: TaskSortOption) {
-        _uiState.update { it.copy(selectedSort = sort) }
+        transient.update { it.copy(selectedSort = sort) }
     }
 
     fun clearTaskFilters() {
-        _uiState.update {
+        transient.update {
             it.copy(
                 taskSearchQuery = "",
                 selectedTaskCategory = TaskCategory.ALL,
@@ -155,131 +245,88 @@ class RewardsViewModel : ViewModel() {
         }
     }
 
-    fun triggerTasksSkeleton() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isTasksLoading = true) }
-            delay(450)
-            _uiState.update { it.copy(isTasksLoading = false) }
-        }
-    }
-
     fun startTask(taskId: String) {
-        _uiState.update { state ->
-            val updated = state.tasks.map { task ->
-                if (task.id == taskId && task.availability != TaskAvailability.COMPLETED) {
-                    task.copy(
-                        availability = TaskAvailability.IN_PROGRESS,
-                        progressPercent = max(task.progressPercent, 0.35f),
-                    )
-                } else {
-                    task
-                }
-            }
-            state.copy(tasks = updated)
+        viewModelScope.launch {
+            repository.startTask(taskId)
         }
     }
 
     fun completeTask(taskId: String) {
-        _uiState.update { state ->
-            val task = state.tasks.firstOrNull { it.id == taskId } ?: return@update state
-            if (task.availability == TaskAvailability.COMPLETED) return@update state
-
-            val isSurvey = task.category == TaskCategory.SURVEYS
-            val txType = if (isSurvey) TransactionType.SURVEY else TransactionType.TASK
-            val newTx = WalletTransaction(
-                id = "tx_${System.currentTimeMillis()}",
-                title = task.title,
-                subtitle = "${task.partnerName} · Prototype credit",
-                dateLabel = "Just now",
-                amountUsd = task.rewardCashUsd,
-                pointsDelta = task.rewardPoints,
-                type = txType,
-                status = TransactionStatus.COMPLETED,
-            )
-            val newNotification = AppNotification(
-                id = "n_${System.currentTimeMillis()}",
-                category = NotificationCategory.REWARDS,
-                title = "You earned +${task.rewardPoints} pts",
-                description = "${task.title} completed in prototype mode.",
-                timestamp = "Just now",
-                isUnread = true,
-            )
-            val updatedTasks = state.tasks.map {
-                if (it.id == taskId) {
-                    it.copy(
-                        availability = TaskAvailability.COMPLETED,
-                        progressPercent = 1f,
-                    )
-                } else {
-                    it
+        if (!inFlightTaskIds.add(taskId)) return
+        viewModelScope.launch {
+            try {
+                when (val result = repository.completeTask(taskId)) {
+                    is LedgerOperationResult.Success -> {
+                        val task = MockRepository.initialTasks.firstOrNull { it.id == taskId }
+                        val rewardSummary = when {
+                            task == null -> "Reward credited"
+                            task.rewardPoints > 0 && task.rewardCashCents > 0L ->
+                                "Added +${task.rewardPoints} pts & ${ExactCurrencyFormatter.formatCents(task.rewardCashCents, AppCurrency.USD)}"
+                            task.rewardCashCents > 0L ->
+                                "Added ${ExactCurrencyFormatter.formatCents(task.rewardCashCents, AppCurrency.USD)} cash"
+                            else -> "Added +${task.rewardPoints} sample points"
+                        }
+                        showMessage(rewardSummary)
+                    }
+                    is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
+                    is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
+                    is LedgerOperationResult.InsufficientBalance -> showMessage(result.message)
                 }
+            } finally {
+                inFlightTaskIds.remove(taskId)
             }
-            state.copy(
-                tasks = updatedTasks,
-                availableBalanceUsd = state.availableBalanceUsd + task.rewardCashUsd,
-                availablePoints = state.availablePoints + task.rewardPoints,
-                user = state.user.copy(
-                    completedTasks = state.user.completedTasks + if (isSurvey) 0 else 1,
-                    completedSurveys = state.user.completedSurveys + if (isSurvey) 1 else 0,
-                    streakDays = if (taskId == "t_daily_streak") state.user.streakDays + 1 else state.user.streakDays,
-                    lifetimePoints = state.user.lifetimePoints + task.rewardPoints,
-                    lifetimeEarningsUsd = state.user.lifetimeEarningsUsd + task.rewardCashUsd,
-                ),
-                transactions = listOf(newTx) + state.transactions,
-                notifications = listOf(newNotification) + state.notifications,
-                snackbarMessage = "Added +${task.rewardPoints} demo points to your wallet",
-            )
+        }
+    }
+
+    fun saveSurveyDraft(taskId: String, stepIndex: Int, answers: SurveyDraftAnswers) {
+        viewModelScope.launch {
+            repository.saveSurveyDraft(taskId, stepIndex, answers)
+        }
+    }
+
+    fun clearSurveyDraft(taskId: String) {
+        viewModelScope.launch {
+            repository.clearSurveyDraft(taskId)
         }
     }
 
     fun selectRewardCategory(category: RewardCategory) {
-        _uiState.update { it.copy(selectedRewardCategory = category) }
+        transient.update { it.copy(selectedRewardCategory = category) }
     }
 
     fun redeemReward(rewardId: String) {
-        _uiState.update { state ->
-            val reward = state.rewards.firstOrNull { it.id == rewardId } ?: return@update state
-            if (state.availablePoints < reward.requiredPoints) {
-                return@update state.copy(
-                    snackbarMessage = "You need ${reward.requiredPoints - state.availablePoints} more points for this reward."
-                )
+        if (!inFlightRewardIds.add(rewardId)) return
+        viewModelScope.launch {
+            try {
+                val idempotencyKey = "redeem_${rewardId}_${UUID.randomUUID()}"
+                when (val result = repository.redeemReward(rewardId, idempotencyKey)) {
+                    is LedgerOperationResult.Success -> {
+                        val r = result.value
+                        val msg = if (r.cashConvertedCents > 0L) {
+                            "Converted ${ExactCurrencyFormatter.formatPoints(r.pointsSpent)} to ${ExactCurrencyFormatter.formatCents(r.cashConvertedCents, AppCurrency.USD)} cash"
+                        } else {
+                            "Preview redemption saved for ${r.title}"
+                        }
+                        showMessage(msg)
+                    }
+                    is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
+                    is LedgerOperationResult.InsufficientBalance -> showMessage(result.message)
+                    is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
+                }
+            } finally {
+                inFlightRewardIds.remove(rewardId)
             }
-            val cashDelta = reward.requiredPoints.toDouble() / BrandConfig.POINTS_PER_DOLLAR
-            val newTx = WalletTransaction(
-                id = "tx_red_${System.currentTimeMillis()}",
-                title = "Redeemed: ${reward.title}",
-                subtitle = "${reward.provider} · Prototype voucher",
-                dateLabel = "Just now",
-                amountUsd = -cashDelta,
-                pointsDelta = -reward.requiredPoints,
-                type = TransactionType.WITHDRAWAL,
-                status = TransactionStatus.COMPLETED,
-            )
-            val newNotification = AppNotification(
-                id = "n_red_${System.currentTimeMillis()}",
-                category = NotificationCategory.REWARDS,
-                title = "Reward redeemed (preview)",
-                description = "${reward.title} was reserved using ${reward.requiredPoints} demo points.",
-                timestamp = "Just now",
-                isUnread = true,
-            )
-            state.copy(
-                availablePoints = state.availablePoints - reward.requiredPoints,
-                availableBalanceUsd = max(0.0, state.availableBalanceUsd - cashDelta),
-                redeemedRewardIds = state.redeemedRewardIds + rewardId,
-                transactions = listOf(newTx) + state.transactions,
-                notifications = listOf(newNotification) + state.notifications,
-                snackbarMessage = "Preview redemption confirmed for ${reward.title}",
-            )
         }
     }
 
     fun selectTransactionType(type: TransactionType) {
-        _uiState.update { it.copy(selectedTransactionType = type) }
+        transient.update { it.copy(selectedTransactionType = type) }
     }
 
     fun selectPaymentMethod(methodId: String) {
-        _uiState.update {
+        if (transient.value.isWithdrawalInFlight) return
+        activeWithdrawalKey = null
+        transient.update {
             it.copy(
                 selectedPaymentMethodId = methodId,
                 withdrawalState = WithdrawalState.Idle,
@@ -288,9 +335,13 @@ class RewardsViewModel : ViewModel() {
     }
 
     fun updateWithdrawalAmount(rawInput: String) {
+        if (transient.value.isWithdrawalInFlight) return
         val cleaned = rawInput.filter { it.isDigit() || it == '.' }
         if (cleaned.count { it == '.' } > 1) return
-        _uiState.update {
+        val dotIndex = cleaned.indexOf('.')
+        if (dotIndex >= 0 && cleaned.length - dotIndex - 1 > 2) return
+        activeWithdrawalKey = null
+        transient.update {
             it.copy(
                 withdrawalAmountInput = cleaned,
                 withdrawalState = WithdrawalState.Idle,
@@ -298,154 +349,223 @@ class RewardsViewModel : ViewModel() {
         }
     }
 
-    fun setQuickWithdrawalAmount(amountUsd: Double) {
-        val formatted = String.format(java.util.Locale.US, "%.2f", amountUsd)
-        _uiState.update {
+    fun setQuickWithdrawalAmountCents(amountCents: Long) {
+        if (transient.value.isWithdrawalInFlight) return
+        activeWithdrawalKey = null
+        transient.update {
             it.copy(
-                withdrawalAmountInput = formatted,
+                withdrawalAmountInput = FinancialCalculator.centsToEditableUsd(amountCents),
                 withdrawalState = WithdrawalState.Idle,
             )
         }
     }
 
-    fun submitWithdrawal(simulateFailure: Boolean = false) {
-        val snapshot = _uiState.value
+    /**
+     * Step 1: Validates withdrawal inputs strictly before showing confirmation step.
+     */
+    fun requestWithdrawalReview() {
+        if (transient.value.isWithdrawalInFlight) return
+        val snapshot = uiState.value
         val method = snapshot.selectedPaymentMethod
-        val parsed = snapshot.withdrawalAmountInput.toDoubleOrNull()
-
-        if (parsed == null || parsed <= 0.0) {
-            _uiState.update {
-                it.copy(withdrawalState = WithdrawalState.InvalidAmount("Enter a valid payout amount."))
-            }
-            return
-        }
-        if (parsed < method.minWithdrawalUsd) {
-            _uiState.update {
-                it.copy(
-                    withdrawalState = WithdrawalState.InvalidAmount(
-                        "Minimum withdrawal for ${method.name} is $${String.format(java.util.Locale.US, "%.2f", method.minWithdrawalUsd)}."
-                    )
-                )
-            }
-            return
-        }
-        val totalDebit = parsed + method.feeUsd
-        if (totalDebit > snapshot.availableBalanceUsd) {
-            _uiState.update {
-                it.copy(
-                    withdrawalState = WithdrawalState.InsufficientBalance(
-                        availableUsd = snapshot.availableBalanceUsd,
-                        requestedUsd = totalDebit,
-                    )
-                )
-            }
-            return
-        }
-
-        _uiState.update { it.copy(withdrawalState = WithdrawalState.Pending) }
-        viewModelScope.launch {
-            delay(900)
-            if (simulateFailure) {
-                _uiState.update {
+        when (val validation = FinancialCalculator.validateWithdrawal(
+            rawAmountInput = snapshot.withdrawalAmountInput,
+            method = method,
+            availableCashCents = snapshot.ledger.availableCashCents,
+        )) {
+            is WithdrawalValidationResult.Valid -> {
+                if (activeWithdrawalKey == null) {
+                    activeWithdrawalKey = "wd_${UUID.randomUUID()}"
+                }
+                transient.update {
                     it.copy(
-                        withdrawalState = WithdrawalState.Failed(
-                            "Simulated network issue. No prototype balance was deducted."
+                        withdrawalState = WithdrawalState.Confirming(
+                            methodId = method.id,
+                            methodName = method.name,
+                            amountCents = validation.amountCents,
+                            feeCents = validation.feeCents,
+                            totalDebitCents = validation.totalDebitCents,
+                            processingTime = method.processingTime,
                         )
                     )
                 }
-            } else {
-                val reference = "AMB-${(100000..999999).random()}"
-                val pointsDebit = (totalDebit * BrandConfig.POINTS_PER_DOLLAR).roundToInt()
-                val newTx = WalletTransaction(
-                    id = "tx_wd_${System.currentTimeMillis()}",
-                    title = "${method.name} Prototype Request",
-                    subtitle = "Ref $reference · Simulated only",
-                    dateLabel = "Just now",
-                    amountUsd = -totalDebit,
-                    pointsDelta = -pointsDebit,
-                    type = TransactionType.WITHDRAWAL,
-                    status = TransactionStatus.PENDING,
-                )
-                val newNotif = AppNotification(
-                    id = "n_wd_${System.currentTimeMillis()}",
-                    category = NotificationCategory.WITHDRAWALS,
-                    title = "Withdrawal request previewed",
-                    description = "Simulated request for $${String.format(java.util.Locale.US, "%.2f", parsed)} via ${method.name} ($reference).",
-                    timestamp = "Just now",
-                    isUnread = true,
-                )
-                _uiState.update { state ->
-                    state.copy(
-                        availableBalanceUsd = max(0.0, state.availableBalanceUsd - totalDebit),
-                        availablePoints = max(0, state.availablePoints - pointsDebit),
-                        pendingBalanceUsd = state.pendingBalanceUsd + parsed,
-                        transactions = listOf(newTx) + state.transactions,
-                        notifications = listOf(newNotif) + state.notifications,
-                        withdrawalState = WithdrawalState.Success(
-                            amountUsd = parsed,
-                            methodName = method.name,
-                            referenceCode = reference,
-                        ),
+            }
+            is WithdrawalValidationResult.InvalidAmount ->
+                transient.update { it.copy(withdrawalState = WithdrawalState.InvalidAmount(validation.message)) }
+            is WithdrawalValidationResult.BelowMinimum ->
+                transient.update { it.copy(withdrawalState = WithdrawalState.InvalidAmount(validation.message)) }
+            is WithdrawalValidationResult.AboveMaximum ->
+                transient.update { it.copy(withdrawalState = WithdrawalState.InvalidAmount(validation.message)) }
+            is WithdrawalValidationResult.InsufficientBalance ->
+                transient.update {
+                    it.copy(
+                        withdrawalState = WithdrawalState.InsufficientBalance(
+                            availableCents = validation.availableCents,
+                            requestedCents = validation.requiredCents,
+                            message = validation.message,
+                        )
                     )
                 }
+        }
+    }
+
+    /**
+     * Step 2: Executes validated withdrawal atomically in Room with duplicate guard.
+     */
+    fun confirmWithdrawal(simulateFailure: Boolean = false) {
+        if (transient.value.isWithdrawalInFlight) return
+        val snapshot = uiState.value
+        val method = snapshot.selectedPaymentMethod
+        val amountInput = snapshot.withdrawalAmountInput
+        val idempotencyKey = activeWithdrawalKey ?: "wd_${UUID.randomUUID()}"
+        activeWithdrawalKey = idempotencyKey
+
+        transient.update {
+            it.copy(
+                isWithdrawalInFlight = true,
+                withdrawalState = WithdrawalState.Pending,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                when (
+                    val result = repository.submitWithdrawal(
+                        method = method,
+                        rawAmountInput = amountInput,
+                        idempotencyKey = idempotencyKey,
+                        simulateFailure = simulateFailure,
+                    )
+                ) {
+                    is LedgerOperationResult.Success -> {
+                        val exec = result.value
+                        activeWithdrawalKey = null
+                        if (exec.simulatedFailure) {
+                            transient.update {
+                                it.copy(
+                                    isWithdrawalInFlight = false,
+                                    withdrawalState = WithdrawalState.Failed(
+                                        reason = "Simulated payout failure (${exec.referenceCode}). No available cash or fee was deducted.",
+                                        methodId = method.id,
+                                        amountInput = amountInput,
+                                    ),
+                                )
+                            }
+                        } else {
+                            transient.update {
+                                it.copy(
+                                    isWithdrawalInFlight = false,
+                                    withdrawalState = WithdrawalState.Success(
+                                        amountCents = exec.amountCents,
+                                        feeCents = exec.feeCents,
+                                        methodName = exec.methodName,
+                                        referenceCode = exec.referenceCode,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    is LedgerOperationResult.DuplicateIgnored -> {
+                        transient.update {
+                            it.copy(
+                                isWithdrawalInFlight = false,
+                                snackbarMessage = result.reason,
+                            )
+                        }
+                    }
+                    is LedgerOperationResult.InsufficientBalance -> {
+                        transient.update {
+                            it.copy(
+                                isWithdrawalInFlight = false,
+                                withdrawalState = WithdrawalState.InsufficientBalance(
+                                    availableCents = snapshot.ledger.availableCashCents,
+                                    requestedCents = 0L,
+                                    message = result.message,
+                                ),
+                            )
+                        }
+                    }
+                    is LedgerOperationResult.ValidationFailed -> {
+                        transient.update {
+                            it.copy(
+                                isWithdrawalInFlight = false,
+                                withdrawalState = WithdrawalState.InvalidAmount(result.reason),
+                            )
+                        }
+                    }
+                }
+            } finally {
+                transient.update { it.copy(isWithdrawalInFlight = false) }
             }
         }
     }
 
+    fun retryWithdrawal() {
+        activeWithdrawalKey = null
+        transient.update { it.copy(withdrawalState = WithdrawalState.Idle) }
+    }
+
     fun resetWithdrawalState() {
-        _uiState.update { it.copy(withdrawalState = WithdrawalState.Idle) }
+        if (transient.value.isWithdrawalInFlight) return
+        activeWithdrawalKey = null
+        transient.update { it.copy(withdrawalState = WithdrawalState.Idle) }
     }
 
     fun selectNotificationCategory(category: NotificationCategory) {
-        _uiState.update { it.copy(selectedNotificationCategory = category) }
+        transient.update { it.copy(selectedNotificationCategory = category) }
     }
 
     fun markNotificationRead(id: String) {
-        _uiState.update { state ->
-            state.copy(
-                notifications = state.notifications.map { n ->
-                    if (n.id == id) n.copy(isUnread = false) else n
-                }
-            )
+        viewModelScope.launch {
+            repository.markNotificationRead(id)
         }
     }
 
     fun markAllNotificationsRead() {
-        _uiState.update { state ->
-            state.copy(
-                notifications = state.notifications.map { it.copy(isUnread = false) },
-                snackbarMessage = "All notifications marked as read",
-            )
+        viewModelScope.launch {
+            repository.markAllNotificationsRead()
+            showMessage("All notifications marked as read")
         }
     }
 
     fun updateCurrency(currency: AppCurrency) {
-        _uiState.update {
-            it.copy(
-                settings = it.settings.copy(currency = currency),
-                snackbarMessage = "Display currency updated to ${currency.code}",
-            )
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(currency = currency) }
+            showMessage("Display currency updated to ${currency.code}")
         }
     }
 
     fun updateLanguage(language: String) {
-        _uiState.update {
-            it.copy(
-                settings = it.settings.copy(language = language),
-                snackbarMessage = "Language set to $language (preview)",
-            )
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(language = language) }
+            showMessage("Language set to $language (preview)")
         }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        _uiState.update { it.copy(settings = transform(it.settings)) }
+        viewModelScope.launch {
+            repository.updateSettings(transform)
+        }
     }
 
     fun showMessage(message: String) {
-        _uiState.update { it.copy(snackbarMessage = message) }
+        transient.update { it.copy(snackbarMessage = message) }
     }
 
     fun clearSnackbar() {
-        _uiState.update { it.copy(snackbarMessage = null) }
+        transient.update { it.copy(snackbarMessage = null) }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    class Factory(
+        private val repository: AmberlyRepository,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            require(modelClass.isAssignableFrom(RewardsViewModel::class.java)) {
+                "Unknown ViewModel class: ${modelClass.name}"
+            }
+            return RewardsViewModel(repository) as T
+        }
     }
 }

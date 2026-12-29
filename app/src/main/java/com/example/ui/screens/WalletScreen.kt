@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NorthEast
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Stars
 import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,6 +54,8 @@ fun WalletScreen(
 ) {
     val ext = AmberlyThemeDefaults.colors
     val transactions = state.filteredTransactions
+    val ledger = state.ledger
+    val currency = state.settings.currency
 
     LazyColumn(
         modifier = Modifier
@@ -77,14 +78,14 @@ fun WalletScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "Track your available, pending, and withdrawn earnings",
+                    text = "Separate cash and points ledgers saved locally",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        // Main Available Balance Card
+        // Main Available Cash Card
         item {
             Surface(
                 modifier = Modifier
@@ -105,22 +106,19 @@ fun WalletScreen(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Available to withdraw",
+                                text = "Available cash",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = CurrencyFormatter.formatMoney(
-                                    state.availableBalanceUsd,
-                                    state.settings.currency,
-                                ),
+                                text = CurrencyFormatter.formatCents(ledger.availableCashCents, currency),
                                 style = MaterialTheme.typography.displayLarge.tabular(),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = CurrencyFormatter.formatPoints(state.availablePoints),
-                                style = MaterialTheme.typography.labelMedium.tabular(),
-                                color = MaterialTheme.colorScheme.secondary,
+                                text = "Withdrawable cash balance",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.success,
                             )
                         }
                         Box(
@@ -150,7 +148,7 @@ fun WalletScreen(
             }
         }
 
-        // Pending & Lifetime Distinctions
+        // Pending Cash & Lifetime Earnings
         item {
             Row(
                 modifier = Modifier
@@ -159,23 +157,17 @@ fun WalletScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 WalletSummaryMetricCard(
-                    label = "Pending",
-                    amount = CurrencyFormatter.formatMoney(
-                        state.pendingBalanceUsd,
-                        state.settings.currency,
-                    ),
-                    helper = "Under review",
+                    label = "Pending cash",
+                    amount = CurrencyFormatter.formatCents(ledger.pendingCashCents, currency),
+                    helper = "In review / payout",
                     icon = Icons.Outlined.Schedule,
                     containerColor = ext.warningSoft,
                     accentColor = ext.onWarningSoft,
                     modifier = Modifier.weight(1f),
                 )
                 WalletSummaryMetricCard(
-                    label = "Lifetime earned",
-                    amount = CurrencyFormatter.formatMoney(
-                        state.user.lifetimeEarningsUsd,
-                        state.settings.currency,
-                    ),
+                    label = "Lifetime earnings",
+                    amount = CurrencyFormatter.formatCents(ledger.lifetimeEarningsCents, currency),
                     helper = "Since ${state.user.memberSince}",
                     icon = Icons.Outlined.TrendingUp,
                     containerColor = ext.secondaryBackground,
@@ -185,7 +177,81 @@ fun WalletScreen(
             }
         }
 
-        // Transaction Filter Chips
+        // Separated Points Ledger Breakdown
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, ext.border),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Stars,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Points ledger",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        LedgerMiniStat("Available", CurrencyFormatter.formatPoints(ledger.availablePoints), Modifier.weight(1f))
+                        LedgerMiniStat("Pending", CurrencyFormatter.formatPoints(ledger.pendingPoints), Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        LedgerMiniStat("Lifetime", CurrencyFormatter.formatPoints(ledger.lifetimePoints), Modifier.weight(1f))
+                        LedgerMiniStat("Redeemed", CurrencyFormatter.formatPoints(ledger.redeemedPoints), Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        // Withdrawal Totals Breakdown
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = ext.secondaryBackground,
+                border = BorderStroke(1.dp, ext.border),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Withdrawal accounting",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    AccountingRow("Completed withdrawals", CurrencyFormatter.formatCents(ledger.completedWithdrawalsCents, currency))
+                    AccountingRow("Pending withdrawals", CurrencyFormatter.formatCents(ledger.pendingWithdrawalsCents, currency))
+                    AccountingRow("Failed attempts (no debit)", CurrencyFormatter.formatCents(ledger.failedWithdrawalsCents, currency))
+                    AccountingRow("Total fees", CurrencyFormatter.formatCents(ledger.totalFeesCents, currency))
+                }
+            }
+        }
+
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionHeader(
@@ -201,7 +267,6 @@ fun WalletScreen(
             }
         }
 
-        // Transactions Ledger
         item {
             if (transactions.isEmpty()) {
                 EmptyStateView(
@@ -222,7 +287,7 @@ fun WalletScreen(
                         transactions.forEachIndexed { index, tx ->
                             TransactionRow(
                                 transaction = tx,
-                                currency = state.settings.currency,
+                                currency = currency,
                             )
                             if (index < transactions.lastIndex) {
                                 HorizontalDivider(color = ext.border, thickness = 1.dp)
@@ -235,7 +300,7 @@ fun WalletScreen(
 
         item {
             PrototypeBanner(
-                text = "Visual prototype · Financial figures and payouts are illustrative sample data",
+                text = "Local prototype · Financial figures and payouts are simulated sample records only",
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
@@ -290,5 +355,44 @@ private fun WalletSummaryMetricCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun LedgerMiniStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall.tabular().copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun AccountingRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.tabular().copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }

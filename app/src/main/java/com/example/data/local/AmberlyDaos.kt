@@ -1,0 +1,97 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface WalletDao {
+    @Query("SELECT * FROM wallet_snapshot WHERE id = 1")
+    fun observeSnapshot(): Flow<WalletSnapshotEntity?>
+
+    @Query("SELECT * FROM wallet_snapshot WHERE id = 1")
+    suspend fun getSnapshot(): WalletSnapshotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSnapshot(snapshot: WalletSnapshotEntity)
+}
+
+@Dao
+interface TransactionDao {
+    @Query("SELECT * FROM transactions ORDER BY createdAtMillis DESC")
+    fun observeAll(): Flow<List<TransactionEntity>>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE idempotencyKey = :key")
+    suspend fun countByIdempotencyKey(key: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertStrict(transaction: TransactionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(transaction: TransactionEntity): Long
+
+    @Query("UPDATE transactions SET status = :newStatus, subtitle = :newSubtitle WHERE id = :id")
+    suspend fun updateStatus(id: String, newStatus: String, newSubtitle: String)
+}
+
+@Dao
+interface TaskProgressDao {
+    @Query("SELECT * FROM task_progress")
+    fun observeAll(): Flow<List<TaskProgressEntity>>
+
+    @Query("SELECT * FROM task_progress WHERE taskId = :taskId")
+    suspend fun getById(taskId: String): TaskProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(progress: TaskProgressEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(progress: TaskProgressEntity)
+}
+
+@Dao
+interface SurveyDraftDao {
+    @Query("SELECT * FROM survey_drafts")
+    fun observeAll(): Flow<List<SurveyDraftEntity>>
+
+    @Query("SELECT * FROM survey_drafts WHERE taskId = :taskId")
+    suspend fun getDraft(taskId: String): SurveyDraftEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(draft: SurveyDraftEntity)
+
+    @Query("DELETE FROM survey_drafts WHERE taskId = :taskId")
+    suspend fun deleteDraft(taskId: String)
+}
+
+@Dao
+interface NotificationDao {
+    @Query("SELECT * FROM notifications ORDER BY createdAtMillis DESC")
+    fun observeAll(): Flow<List<NotificationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreAll(items: List<NotificationEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: NotificationEntity)
+
+    @Query("UPDATE notifications SET isUnread = 0 WHERE id = :id")
+    suspend fun markRead(id: String)
+
+    @Query("UPDATE notifications SET isUnread = 0")
+    suspend fun markAllRead()
+}
+
+@Dao
+interface RedemptionDao {
+    @Query("SELECT * FROM redemptions ORDER BY createdAtMillis DESC")
+    fun observeAll(): Flow<List<RedemptionEntity>>
+
+    @Query("SELECT COUNT(*) FROM redemptions WHERE rewardId = :rewardId")
+    suspend fun countByRewardId(rewardId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertStrict(record: RedemptionEntity)
+}
