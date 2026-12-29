@@ -40,7 +40,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,9 +58,11 @@ import com.example.data.CurrencyFormatter
 import com.example.data.QuestionType
 import com.example.data.RewardTask
 import com.example.data.local.PersistedSurveyDraft
+import com.example.domain.LedgerOperationResult
 import com.example.domain.SurveyDraftAnswers
 import com.example.domain.SurveyValidationResult
 import com.example.domain.SurveyValidator
+import com.example.domain.WalletLedgerSnapshot
 import com.example.ui.components.AmberlyProgressBar
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.PrimaryButton
@@ -72,13 +76,15 @@ fun SurveyScreen(
     task: RewardTask?,
     currency: AppCurrency,
     savedDraft: PersistedSurveyDraft?,
+    isCloudMode: Boolean = false,
     onSaveDraft: (taskId: String, stepIndex: Int, answers: SurveyDraftAnswers) -> Unit,
     onClearDraft: (taskId: String) -> Unit,
     onBack: () -> Unit,
-    onCompleteSurvey: (String) -> Unit,
+    onCompleteSurvey: suspend (String) -> LedgerOperationResult<WalletLedgerSnapshot>,
     onGoToWallet: () -> Unit,
 ) {
     val ext = AmberlyThemeDefaults.colors
+    val scope = rememberCoroutineScope()
 
     if (task == null || task.surveyQuestions.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -99,6 +105,7 @@ fun SurveyScreen(
     }
     var validationError by remember { mutableStateOf<String?>(null) }
     var isComplete by remember { mutableStateOf(task.rewardCredited) }
+    var isSubmitting by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
 
     val handleBackRequest = {
@@ -152,7 +159,11 @@ fun SurveyScreen(
                 "+${task.rewardPoints} pts"
             }
             Text(
-                text = "Thanks for sharing your feedback. We recorded $rewardSummary in your local prototype wallet.",
+                text = if (isCloudMode) {
+                    "Thanks for sharing your feedback. We recorded $rewardSummary in your Amberly wallet ledger."
+                } else {
+                    "Thanks for sharing your feedback. We recorded $rewardSummary in your local wallet cache."
+                },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -442,12 +453,17 @@ fun SurveyScreen(
                                 onSaveDraft(task.id, nextStep, answers)
                             }
                         },
-                        enabled = currentIndex > 0,
+                        enabled = currentIndex > 0 && !isSubmitting,
                         modifier = Modifier.weight(1f),
                         testTag = "survey_previous_button",
                     )
                     PrimaryButton(
-                        text = if (isLastStep) "Submit" else "Next",
+                        text = when {
+                            isSubmitting -> "Submitting..."
+                            isLastStep -> "Submit"
+                            else -> "Next"
+                        },
+                        enabled = !isSubmitting,
                         onClick = {
                             val stepCheck = SurveyValidator.validateQuestion(question, answers)
                             if (stepCheck is SurveyValidationResult.MissingAnswer) {
@@ -462,8 +478,26 @@ fun SurveyScreen(
                                     if (missingIdx >= 0) currentIndex = missingIdx
                                     return@PrimaryButton
                                 }
-                                onCompleteSurvey(task.id)
-                                isComplete = true
+                                isSubmitting = true
+                                validationError = null
+                                scope.launch {
+                                    try {
+                                        when (val result = onCompleteSurvey(task.id)) {
+                                            is LedgerOperationResult.Success -> isComplete = true
+                                            is LedgerOperationResult.DuplicateIgnored -> {
+                                                validationError = result.reason
+                                            }
+                                            is LedgerOperationResult.ValidationFailed -> {
+                                                validationError = result.reason
+                                            }
+                                            is LedgerOperationResult.InsufficientBalance -> {
+                                                validationError = result.message
+                                            }
+                                        }
+                                    } finally {
+                                        isSubmitting = false
+                                    }
+                                }
                             } else {
                                 val nextStep = currentIndex + 1
                                 currentIndex = nextStep

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MailOutline
@@ -36,7 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,15 +60,18 @@ fun HelpSupportScreen(
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
     isCloudAuthenticated: Boolean = false,
-    onSubmitSupportTicket: ((subject: String, message: String) -> Unit)? = null,
+    onSubmitSupportTicket: (suspend (subject: String, message: String) -> Result<String>)? = null,
 ) {
     val ext = AmberlyThemeDefaults.colors
+    val scope = rememberCoroutineScope()
     val topics = listOf("All", "Payments", "Tasks & Surveys", "Account")
     var selectedTopic by remember { mutableStateOf("All") }
     var expandedFaqId by remember { mutableStateOf<String?>(MockRepository.faqItems.first().id) }
     var issueSubject by remember { mutableStateOf("") }
     var issueMessage by remember { mutableStateOf("") }
-    var submittedTicket by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var submittedMessage by remember { mutableStateOf<String?>(null) }
+    var submitError by remember { mutableStateOf<String?>(null) }
 
     val filteredFaqs = MockRepository.faqItems.filter {
         selectedTopic == "All" || it.topic == selectedTopic
@@ -194,9 +200,41 @@ fun HelpSupportScreen(
                             }
                         }
 
-                        if (submittedTicket) {
+                        if (submitError != null) {
                             Surface(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("support_error_banner"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = ext.errorSoft,
+                                border = BorderStroke(1.dp, ext.error.copy(alpha = 0.35f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = "Submission error",
+                                        tint = ext.error,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = submitError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.onErrorSoft,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (submittedMessage != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("support_success_banner"),
                                 shape = RoundedCornerShape(12.dp),
                                 color = ext.successSoft,
                             ) {
@@ -212,7 +250,7 @@ fun HelpSupportScreen(
                                         modifier = Modifier.size(20.dp),
                                     )
                                     Text(
-                                        text = "Demo message logged. No external email was sent in this prototype.",
+                                        text = submittedMessage.orEmpty(),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ext.onSuccessSoft,
                                         modifier = Modifier.weight(1f),
@@ -225,8 +263,10 @@ fun HelpSupportScreen(
                             value = issueSubject,
                             onValueChange = {
                                 issueSubject = it
-                                submittedTicket = false
+                                submittedMessage = null
+                                submitError = null
                             },
+                            enabled = !isSubmitting,
                             label = { Text("Subject") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
@@ -234,15 +274,19 @@ fun HelpSupportScreen(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = ext.border,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("support_subject_input"),
                         )
 
                         OutlinedTextField(
                             value = issueMessage,
                             onValueChange = {
                                 issueMessage = it
-                                submittedTicket = false
+                                submittedMessage = null
+                                submitError = null
                             },
+                            enabled = !isSubmitting,
                             label = { Text("How can we help?") },
                             minLines = 3,
                             shape = RoundedCornerShape(12.dp),
@@ -250,23 +294,52 @@ fun HelpSupportScreen(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = ext.border,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("support_message_input"),
                         )
 
                         PrimaryButton(
-                            text = if (isCloudAuthenticated) "Submit Support Ticket" else "Send Message (Preview)",
+                            text = when {
+                                isSubmitting -> "Submitting..."
+                                isCloudAuthenticated -> "Submit Support Ticket"
+                                else -> "Send Message (Preview)"
+                            },
+                            enabled = !isSubmitting,
                             onClick = {
-                                if (issueSubject.isBlank() || issueMessage.isBlank()) {
+                                val cleanSubject = issueSubject.trim()
+                                val cleanMessage = issueMessage.trim()
+                                if (cleanSubject.isBlank() || cleanMessage.isBlank()) {
+                                    submitError = "Please enter both a subject and message."
                                     onShowMessage("Please enter both a subject and message")
-                                } else {
-                                    if (isCloudAuthenticated && onSubmitSupportTicket != null) {
-                                        onSubmitSupportTicket(issueSubject.trim(), issueMessage.trim())
-                                    } else {
-                                        onShowMessage("Support request preview submitted")
+                                } else if (isCloudAuthenticated && onSubmitSupportTicket != null) {
+                                    isSubmitting = true
+                                    submitError = null
+                                    submittedMessage = null
+                                    scope.launch {
+                                        try {
+                                            onSubmitSupportTicket(cleanSubject, cleanMessage)
+                                                .onSuccess { msg ->
+                                                    submittedMessage = msg
+                                                    issueSubject = ""
+                                                    issueMessage = ""
+                                                    onShowMessage(msg)
+                                                }
+                                                .onFailure { err ->
+                                                    val failure = err.message ?: "Unable to submit support ticket. Please try again."
+                                                    submitError = failure
+                                                    onShowMessage(failure)
+                                                }
+                                        } finally {
+                                            isSubmitting = false
+                                        }
                                     }
-                                    submittedTicket = true
+                                } else {
+                                    val previewMsg = "Preview message logged locally. Sign in to send a live support ticket."
+                                    submittedMessage = previewMsg
                                     issueSubject = ""
                                     issueMessage = ""
+                                    onShowMessage("Support request preview submitted")
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),

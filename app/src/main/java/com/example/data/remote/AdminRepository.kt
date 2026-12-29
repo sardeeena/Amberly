@@ -8,10 +8,16 @@ import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.storage.storage
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.UUID
 
@@ -193,7 +199,19 @@ class SupabaseAdminRepository(
         }
 
     override suspend fun addSurveyQuestion(question: AdminSurveyQuestionDto): Result<Unit> = runCatching {
-        requireClient().postgrest.from("survey_questions").insert(question)
+        requireClient().postgrest.from("survey_questions").insert(
+            buildJsonObject {
+                put("survey_id", question.surveyId)
+                put("position", question.position)
+                put("prompt", question.prompt.trim())
+                if (!question.helperText.isNullOrBlank()) {
+                    put("helper_text", question.helperText.trim())
+                }
+                put("question_type", question.questionType)
+                put("options", JsonArray(question.options.map { JsonPrimitive(it) }))
+                put("is_required", question.isRequired)
+            },
+        )
         Unit
     }
 
@@ -299,14 +317,22 @@ class SupabaseAdminRepository(
         runCatching {
             val sb = requireClient()
             val inserted = sb.postgrest.from("notification_campaigns")
-                .insert(campaign) { select() }
+                .insert(
+                    buildJsonObject {
+                        put("title", campaign.title.trim())
+                        put("body", campaign.body.trim())
+                        put("category", campaign.category)
+                        put("target_audience", campaign.targetAudience)
+                        put("status", "DRAFT")
+                    },
+                ) { select() }
                 .decodeSingle<NotificationCampaignDto>()
             if (sendNow && inserted.id != null) {
                 val res = sb.postgrest.rpc(
                     function = "admin_broadcast_campaign",
                     parameters = buildJsonObject { put("p_campaign_id", inserted.id) },
                 ).decodeAs<kotlinx.serialization.json.JsonObject>()
-                res["delivered_count"]?.toString()?.toIntOrNull() ?: 0
+                res["delivered_count"]?.jsonPrimitive?.intOrNull ?: 0
             } else {
                 0
             }
@@ -331,12 +357,12 @@ class SupabaseAdminRepository(
         val sb = requireClient()
         val uid = sb.auth.currentUserOrNull()?.id ?: error("Not authenticated")
         sb.postgrest.from("support_messages").insert(
-            SupportMessageDto(
-                ticketId = ticketId,
-                senderId = uid,
-                isStaffReply = true,
-                body = body.trim(),
-            ),
+            buildJsonObject {
+                put("ticket_id", ticketId)
+                put("sender_id", uid)
+                put("is_staff_reply", true)
+                put("body", body.trim())
+            },
         )
         Unit
     }
@@ -416,12 +442,23 @@ class SupabaseAdminRepository(
 
     override fun observeWithdrawalChanges(): Flow<Unit> {
         val sb = client ?: return emptyFlow()
-        return runCatching {
-            sb.channel("admin_withdrawals_live")
-                .postgresChangeFlow<PostgresAction>(schema = "public") {
-                    table = "withdrawal_requests"
+        return channelFlow {
+            val channel = sb.channel("admin_withdrawals_live_${UUID.randomUUID().toString().take(8)}")
+            val changeFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "withdrawal_requests"
+            }
+            val collectorJob = launch {
+                runCatching {
+                    changeFlow.collect {
+                        trySend(Unit)
+                    }
                 }
-                .map { Unit }
-        }.getOrDefault(emptyFlow())
+            }
+            runCatching { channel.subscribe() }
+            awaitClose {
+                collectorJob.cancel()
+                launch { runCatching { channel.unsubscribe() } }
+            }
+        }
     }
 }

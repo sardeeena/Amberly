@@ -23,6 +23,7 @@ import com.example.data.WalletTransaction
 import com.example.data.WithdrawalState
 import com.example.data.local.AmberlyRepository
 import com.example.data.local.PersistedSurveyDraft
+import com.example.domain.AccessContext
 import com.example.domain.ExactCurrencyFormatter
 import com.example.domain.FinancialCalculator
 import com.example.domain.LedgerOperationResult
@@ -146,6 +147,7 @@ private data class TransientUiState(
     val isWithdrawalInFlight: Boolean = false,
     val snackbarMessage: String? = null,
     val isInitialized: Boolean = false,
+    val authenticatedAccess: AccessContext? = null,
 )
 
 class RewardsViewModel(
@@ -185,8 +187,30 @@ class RewardsViewModel(
     ) { dbPart, uiPart ->
         val (wallet, tasks, transactions, redemptions) = dbPart
         val (drafts, notifications, settings, ui) = uiPart
+        val access = ui.authenticatedAccess
+        val baseUser = if (access != null) {
+            val resolvedName = access.fullName.ifBlank {
+                access.email.substringBefore("@").ifBlank { "Amberly Member" }
+            }
+            val initials = resolvedName
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() }
+                .take(2)
+                .map { it.first().uppercaseChar() }
+                .joinToString("")
+                .ifBlank { "AM" }
+            MockRepository.initialUser.copy(
+                name = resolvedName,
+                email = access.email,
+                initials = initials,
+                membershipLevel = if (access.isStaff) access.primaryRoleLabel else "Member",
+            )
+        } else {
+            MockRepository.initialUser
+        }
         RewardsUiState(
-            user = MockRepository.initialUser.copy(
+            user = baseUser.copy(
                 completedTasks = wallet.completedTasksCount,
                 completedSurveys = wallet.completedSurveysCount,
                 streakDays = wallet.streakDays,
@@ -251,30 +275,42 @@ class RewardsViewModel(
         }
     }
 
+    fun bindAuthenticatedUser(access: AccessContext?) {
+        transient.update { it.copy(authenticatedAccess = access) }
+    }
+
     fun completeTask(taskId: String) {
-        if (!inFlightTaskIds.add(taskId)) return
         viewModelScope.launch {
-            try {
-                when (val result = repository.completeTask(taskId)) {
-                    is LedgerOperationResult.Success -> {
-                        val task = MockRepository.initialTasks.firstOrNull { it.id == taskId }
-                        val rewardSummary = when {
-                            task == null -> "Reward credited"
-                            task.rewardPoints > 0 && task.rewardCashCents > 0L ->
-                                "Added +${task.rewardPoints} pts & ${ExactCurrencyFormatter.formatCents(task.rewardCashCents, AppCurrency.USD)}"
-                            task.rewardCashCents > 0L ->
-                                "Added ${ExactCurrencyFormatter.formatCents(task.rewardCashCents, AppCurrency.USD)} cash"
-                            else -> "Added +${task.rewardPoints} sample points"
-                        }
-                        showMessage(rewardSummary)
+            completeTaskAndAwait(taskId)
+        }
+    }
+
+    suspend fun completeTaskAndAwait(taskId: String): LedgerOperationResult<WalletLedgerSnapshot> {
+        if (!inFlightTaskIds.add(taskId)) {
+            return LedgerOperationResult.DuplicateIgnored("Task submission is already in progress.")
+        }
+        return try {
+            val result = repository.completeTask(taskId)
+            when (result) {
+                is LedgerOperationResult.Success -> {
+                    val task = uiState.value.tasks.firstOrNull { it.id == taskId }
+                    val rewardSummary = when {
+                        task == null -> "Reward credited"
+                        task.rewardPoints > 0 && task.rewardCashCents > 0L ->
+                            "Added +${task.rewardPoints} pts & ${ExactCurrencyFormatter.formatCents(task.rewardCashCents, AppCurrency.USD)}"
+                        task.rewardCashCents > 0L ->
+                            "Added ${ExactCurrencyFormatter.formatCents(task.rewardCashCents, AppCurrency.USD)} cash"
+                        else -> "Added +${task.rewardPoints} pts"
                     }
-                    is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
-                    is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
-                    is LedgerOperationResult.InsufficientBalance -> showMessage(result.message)
+                    showMessage(rewardSummary)
                 }
-            } finally {
-                inFlightTaskIds.remove(taskId)
+                is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
+                is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
+                is LedgerOperationResult.InsufficientBalance -> showMessage(result.message)
             }
+            result
+        } finally {
+            inFlightTaskIds.remove(taskId)
         }
     }
 

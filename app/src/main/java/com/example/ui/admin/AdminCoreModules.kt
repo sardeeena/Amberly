@@ -1,7 +1,10 @@
 package com.example.ui.admin
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,8 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Poll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +46,7 @@ import com.example.domain.AccessContext
 import com.example.domain.AdminModule
 import com.example.domain.AdminPermission
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.AmberlyThemeDefaults
@@ -134,6 +144,7 @@ internal fun MetricRow(label: String, value: String) {
 }
 
 // --- 2. USERS ---
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdminUsersModule(
     state: AdminUiState,
@@ -142,6 +153,7 @@ internal fun AdminUsersModule(
 ) {
     var selectedUser by remember { mutableStateOf<ProfileDto?>(null) }
     var statusReason by remember { mutableStateOf("") }
+    var statusValidationError by remember { mutableStateOf<String?>(null) }
     val filtered = state.users.filter {
         val q = state.userSearch.trim().lowercase()
         q.isEmpty() || it.email.lowercase().contains(q) || it.fullName.lowercase().contains(q)
@@ -160,6 +172,19 @@ internal fun AdminUsersModule(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        if (filtered.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Outlined.Group,
+                    title = if (state.userSearch.isBlank()) "No users loaded" else "No matching users",
+                    message = if (state.userSearch.isBlank()) {
+                        "Registered Amberly accounts will appear here once synced from Supabase."
+                    } else {
+                        "Try clearing the search query to view all accounts."
+                    },
+                )
+            }
         }
         items(filtered, key = { it.id }) { user ->
             AdminSectionCard {
@@ -187,10 +212,12 @@ internal fun AdminUsersModule(
                     )
                 }
                 if (access.hasPermission(AdminPermission.USERS_MANAGE)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { selectedUser = user; statusReason = user.statusReason.orEmpty() }) {
-                            Text("Manage Status")
-                        }
+                    OutlinedButton(onClick = {
+                        selectedUser = user
+                        statusReason = user.statusReason.orEmpty()
+                        statusValidationError = null
+                    }) {
+                        Text("Manage Status")
                     }
                 }
             }
@@ -205,23 +232,30 @@ internal fun AdminUsersModule(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = statusReason,
-                        onValueChange = { statusReason = it },
-                        label = { Text("Audit reason") },
+                        onValueChange = {
+                            statusReason = it
+                            statusValidationError = null
+                        },
+                        label = { Text("Audit reason (required)") },
+                        isError = statusValidationError != null,
+                        supportingText = statusValidationError?.let { msg -> { Text(msg) } },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(onClick = {
-                            viewModel.updateUserStatus(target.id, "ACTIVE", statusReason)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        fun applyStatus(nextStatus: String) {
+                            if (statusReason.trim().isEmpty()) {
+                                statusValidationError = "Enter an audit reason before changing status."
+                                return
+                            }
+                            viewModel.updateUserStatus(target.id, nextStatus, statusReason.trim())
                             selectedUser = null
-                        }) { Text("Activate") }
-                        OutlinedButton(onClick = {
-                            viewModel.updateUserStatus(target.id, "RESTRICTED", statusReason)
-                            selectedUser = null
-                        }) { Text("Restrict") }
-                        OutlinedButton(onClick = {
-                            viewModel.updateUserStatus(target.id, "SUSPENDED", statusReason)
-                            selectedUser = null
-                        }) { Text("Suspend") }
+                        }
+                        Button(onClick = { applyStatus("ACTIVE") }) { Text("Activate") }
+                        OutlinedButton(onClick = { applyStatus("RESTRICTED") }) { Text("Restrict") }
+                        OutlinedButton(onClick = { applyStatus("SUSPENDED") }) { Text("Suspend") }
                     }
                 }
             },
@@ -231,18 +265,47 @@ internal fun AdminUsersModule(
 }
 
 // --- 3. TASKS & OFFERS ---
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdminTasksModule(
     state: AdminUiState,
     access: AccessContext,
     viewModel: AdminViewModel,
 ) {
-    var showCreate by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<AdminTaskDto?>(null) }
+    var showDialog by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
     var partner by remember { mutableStateOf("Amberly") }
+    var category by remember { mutableStateOf("TASKS") }
     var points by remember { mutableStateOf("150") }
     var cashCents by remember { mutableStateOf("0") }
+    var validationError by remember { mutableStateOf<String?>(null) }
     val ext = AmberlyThemeDefaults.colors
+
+    fun openCreate() {
+        editingTask = null
+        title = ""
+        description = ""
+        partner = "Amberly"
+        category = "TASKS"
+        points = "150"
+        cashCents = "0"
+        validationError = null
+        showDialog = true
+    }
+
+    fun openEdit(task: AdminTaskDto) {
+        editingTask = task
+        title = task.title
+        description = task.description
+        partner = task.partnerName
+        category = task.category
+        points = task.rewardPoints.toString()
+        cashCents = task.rewardCashCents.toString()
+        validationError = null
+        showDialog = true
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -251,7 +314,16 @@ internal fun AdminTasksModule(
     ) {
         if (access.hasPermission(AdminPermission.TASKS_MANAGE)) {
             item {
-                PrimaryButton(text = "Create Task / Offer", onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth())
+                PrimaryButton(text = "Create Task / Offer", onClick = ::openCreate, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        if (state.tasks.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.AutoMirrored.Outlined.Assignment,
+                    title = "No tasks yet",
+                    message = "Create a task or offer above to populate the catalog.",
+                )
             }
         }
         items(state.tasks, key = { it.id }) { task ->
@@ -271,16 +343,33 @@ internal fun AdminTasksModule(
                     )
                 }
                 if (access.hasPermission(AdminPermission.TASKS_MANAGE)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { viewModel.setTaskStatus(task.id, "PUBLISHED") }) { Text("Publish") }
-                        OutlinedButton(onClick = { viewModel.setTaskStatus(task.id, "PAUSED") }) { Text("Pause") }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = { openEdit(task) }) { Text("Edit") }
+                        if (task.status != "PUBLISHED") {
+                            OutlinedButton(onClick = { viewModel.setTaskStatus(task.id, "PUBLISHED") }) { Text("Publish") }
+                        } else {
+                            OutlinedButton(onClick = { viewModel.setTaskStatus(task.id, "PAUSED") }) { Text("Pause") }
+                        }
                     }
                 }
             }
         }
         item {
             HorizontalDivider(color = ext.border)
-            Text("Pending Submissions (${state.taskSubmissions.size})", style = MaterialTheme.typography.titleMedium)
+            Text("Submissions (${state.taskSubmissions.size})", style = MaterialTheme.typography.titleMedium)
+        }
+        if (state.taskSubmissions.isEmpty()) {
+            item {
+                Text(
+                    "No task submissions awaiting review.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
         }
         items(state.taskSubmissions, key = { it.id }) { sub ->
             AdminSectionCard {
@@ -296,57 +385,108 @@ internal fun AdminTasksModule(
         }
     }
 
-    if (showCreate) {
+    if (showDialog) {
         AlertDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("New Task / Offer") },
+            onDismissRequest = { showDialog = false },
+            title = { Text(if (editingTask == null) "New Task / Offer" else "Edit Task / Offer") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true)
-                    OutlinedTextField(partner, { partner = it }, label = { Text("Partner name") }, singleLine = true)
-                    OutlinedTextField(points, { points = it.filter(Char::isDigit) }, label = { Text("Reward points") }, singleLine = true)
-                    OutlinedTextField(cashCents, { cashCents = it.filter(Char::isDigit) }, label = { Text("Cash cents (integer)") }, singleLine = true)
+                    OutlinedTextField(title, { title = it; validationError = null }, label = { Text("Title (required)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(description, { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(partner, { partner = it; validationError = null }, label = { Text("Partner name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("TASKS", "OFFERS", "CHALLENGES").forEach { cat ->
+                            FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
+                        }
+                    }
+                    OutlinedTextField(points, { points = it.filter(Char::isDigit); validationError = null }, label = { Text("Reward points") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(cashCents, { cashCents = it.filter(Char::isDigit); validationError = null }, label = { Text("Cash cents (integer)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    validationError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
+                    val cleanTitle = title.trim()
                     val pts = points.toIntOrNull() ?: 0
                     val cents = cashCents.toLongOrNull() ?: 0L
-                    val grant = when {
-                        pts > 0 && cents > 0L -> "POINTS_AND_CASH"
-                        cents > 0L -> "CASH_ONLY"
-                        else -> "POINTS_ONLY"
+                    when {
+                        cleanTitle.isEmpty() -> validationError = "Enter a task title."
+                        pts <= 0 && cents <= 0L -> validationError = "Enter positive reward points or cash cents."
+                        else -> {
+                            val grant = when {
+                                pts > 0 && cents > 0L -> "POINTS_AND_CASH"
+                                cents > 0L -> "CASH_ONLY"
+                                else -> "POINTS_ONLY"
+                            }
+                            val base = editingTask
+                            viewModel.saveTask(
+                                if (base != null) {
+                                    base.copy(
+                                        title = cleanTitle,
+                                        description = description.trim(),
+                                        partnerName = partner.trim().ifBlank { "Amberly" },
+                                        category = category,
+                                        grantType = grant,
+                                        rewardPoints = pts,
+                                        rewardCashCents = cents,
+                                    )
+                                } else {
+                                    AdminTaskDto(
+                                        id = "task_${UUID.randomUUID().toString().take(8)}",
+                                        title = cleanTitle,
+                                        description = description.trim(),
+                                        partnerName = partner.trim().ifBlank { "Amberly" },
+                                        category = category,
+                                        grantType = grant,
+                                        rewardPoints = pts,
+                                        rewardCashCents = cents,
+                                        status = "DRAFT",
+                                    )
+                                },
+                            )
+                            showDialog = false
+                        }
                     }
-                    viewModel.saveTask(
-                        AdminTaskDto(
-                            id = "task_${UUID.randomUUID().toString().take(8)}",
-                            title = title.trim().ifBlank { "Untitled Task" },
-                            partnerName = partner.trim().ifBlank { "Amberly" },
-                            grantType = grant,
-                            rewardPoints = pts,
-                            rewardCashCents = cents,
-                            status = "DRAFT",
-                        ),
-                    )
-                    showCreate = false
-                }) { Text("Save Draft") }
+                }) { Text(if (editingTask == null) "Save Draft" else "Save Changes") }
             },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { showDialog = false }) { Text("Cancel") } },
         )
     }
 }
 
 // --- 4. SURVEYS ---
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdminSurveysModule(
     state: AdminUiState,
     access: AccessContext,
     viewModel: AdminViewModel,
 ) {
-    var showCreate by remember { mutableStateOf(false) }
+    var editingSurvey by remember { mutableStateOf<AdminSurveyDto?>(null) }
+    var showDialog by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var rewardPts by remember { mutableStateOf("200") }
+    var validationError by remember { mutableStateOf<String?>(null) }
     var newQuestionPrompt by remember { mutableStateOf("") }
+    var newQuestionType by remember { mutableStateOf("SHORT_TEXT") }
+
+    fun openCreate() {
+        editingSurvey = null
+        title = ""
+        rewardPts = "200"
+        validationError = null
+        showDialog = true
+    }
+
+    fun openEdit(survey: AdminSurveyDto) {
+        editingSurvey = survey
+        title = survey.title
+        rewardPts = survey.rewardPoints.toString()
+        validationError = null
+        showDialog = true
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -355,11 +495,20 @@ internal fun AdminSurveysModule(
     ) {
         if (access.hasPermission(AdminPermission.SURVEYS_MANAGE)) {
             item {
-                PrimaryButton(text = "Create Survey", onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth())
+                PrimaryButton(text = "Create Survey", onClick = ::openCreate, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        if (state.surveys.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Outlined.Poll,
+                    title = "No surveys yet",
+                    message = "Create a survey above and add questions to start collecting responses.",
+                )
             }
         }
         items(state.surveys, key = { it.id }) { survey ->
-            AdminSectionCard {
+            AdminSectionCard(modifier = Modifier.animateContentSize()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(survey.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
@@ -367,17 +516,37 @@ internal fun AdminSurveysModule(
                     }
                     StatusBadge(survey.status, if (survey.status == "PUBLISHED") BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedButton(onClick = { viewModel.openSurveyQuestions(survey.id) }) { Text("Questions") }
                     if (access.hasPermission(AdminPermission.SURVEYS_MANAGE)) {
-                        OutlinedButton(onClick = { viewModel.saveSurvey(survey.copy(status = "PUBLISHED")) }) { Text("Publish") }
+                        OutlinedButton(onClick = { openEdit(survey) }) { Text("Edit") }
+                        if (survey.status != "PUBLISHED") {
+                            OutlinedButton(onClick = { viewModel.saveSurvey(survey.copy(status = "PUBLISHED")) }) { Text("Publish") }
+                        } else {
+                            OutlinedButton(onClick = { viewModel.saveSurvey(survey.copy(status = "PAUSED")) }) { Text("Pause") }
+                        }
                     }
                 }
                 if (state.selectedSurveyId == survey.id) {
+                    if (state.selectedSurveyQuestions.isEmpty()) {
+                        Text("No questions added yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     state.selectedSurveyQuestions.forEachIndexed { idx, q ->
                         Text("${idx + 1}. ${q.prompt} (${q.questionType})", style = MaterialTheme.typography.bodySmall)
                     }
                     if (access.hasPermission(AdminPermission.SURVEYS_MANAGE)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("SHORT_TEXT", "SINGLE_CHOICE", "RATING_SCALE").forEach { qt ->
+                                FilterChip(
+                                    selected = newQuestionType == qt,
+                                    onClick = { newQuestionType = qt },
+                                    label = { Text(qt.replace("_", " ")) },
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
                                 newQuestionPrompt,
@@ -387,13 +556,16 @@ internal fun AdminSurveysModule(
                                 singleLine = true,
                             )
                             Button(onClick = {
-                                if (newQuestionPrompt.isNotBlank()) {
+                                val prompt = newQuestionPrompt.trim()
+                                if (prompt.isEmpty()) {
+                                    viewModel.setValidationError("Enter a question prompt before adding.")
+                                } else {
                                     viewModel.addSurveyQuestion(
                                         AdminSurveyQuestionDto(
                                             surveyId = survey.id,
                                             position = state.selectedSurveyQuestions.size + 1,
-                                            prompt = newQuestionPrompt.trim(),
-                                            questionType = "SHORT_TEXT",
+                                            prompt = prompt,
+                                            questionType = newQuestionType,
                                         ),
                                     )
                                     newQuestionPrompt = ""
@@ -405,6 +577,16 @@ internal fun AdminSurveysModule(
             }
         }
         item { Text("Submitted Responses (${state.surveyResponses.size})", style = MaterialTheme.typography.titleMedium) }
+        if (state.surveyResponses.isEmpty()) {
+            item {
+                Text(
+                    "No survey responses submitted yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+        }
         items(state.surveyResponses, key = { it.id }) { resp ->
             AdminSectionCard {
                 Text("Survey: ${resp.surveyId} · User: ${resp.userId.take(8)}…", style = MaterialTheme.typography.titleSmall)
@@ -419,46 +601,85 @@ internal fun AdminSurveysModule(
         }
     }
 
-    if (showCreate) {
+    if (showDialog) {
         AlertDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("New Survey") },
+            onDismissRequest = { showDialog = false },
+            title = { Text(if (editingSurvey == null) "New Survey" else "Edit Survey") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(title, { title = it }, label = { Text("Survey title") }, singleLine = true)
-                    OutlinedTextField(rewardPts, { rewardPts = it.filter(Char::isDigit) }, label = { Text("Reward points") }, singleLine = true)
+                    OutlinedTextField(title, { title = it; validationError = null }, label = { Text("Survey title (required)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(rewardPts, { rewardPts = it.filter(Char::isDigit); validationError = null }, label = { Text("Reward points") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    validationError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.saveSurvey(
-                        AdminSurveyDto(
-                            id = "srv_${UUID.randomUUID().toString().take(8)}",
-                            title = title.trim().ifBlank { "Untitled Survey" },
-                            rewardPoints = rewardPts.toIntOrNull() ?: 100,
-                            status = "DRAFT",
-                        ),
-                    )
-                    showCreate = false
-                }) { Text("Create") }
+                    val cleanTitle = title.trim()
+                    val pts = rewardPts.toIntOrNull() ?: 0
+                    when {
+                        cleanTitle.isEmpty() -> validationError = "Enter a survey title."
+                        pts <= 0 -> validationError = "Enter reward points greater than 0."
+                        else -> {
+                            val base = editingSurvey
+                            viewModel.saveSurvey(
+                                if (base != null) {
+                                    base.copy(title = cleanTitle, rewardPoints = pts)
+                                } else {
+                                    AdminSurveyDto(
+                                        id = "srv_${UUID.randomUUID().toString().take(8)}",
+                                        title = cleanTitle,
+                                        rewardPoints = pts,
+                                        status = "DRAFT",
+                                    )
+                                },
+                            )
+                            showDialog = false
+                        }
+                    }
+                }) { Text(if (editingSurvey == null) "Create" else "Save Changes") }
             },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { showDialog = false }) { Text("Cancel") } },
         )
     }
 }
 
 // --- 5. REWARDS CATALOG ---
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdminRewardsModule(
     state: AdminUiState,
     access: AccessContext,
     viewModel: AdminViewModel,
 ) {
-    var showCreate by remember { mutableStateOf(false) }
+    var editingReward by remember { mutableStateOf<AdminRewardDto?>(null) }
+    var showDialog by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var provider by remember { mutableStateOf("Amberly") }
     var requiredPoints by remember { mutableStateOf("500") }
     var valueCents by remember { mutableStateOf("500") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    fun openCreate() {
+        editingReward = null
+        title = ""
+        provider = "Amberly"
+        requiredPoints = "500"
+        valueCents = "500"
+        validationError = null
+        showDialog = true
+    }
+
+    fun openEdit(reward: AdminRewardDto) {
+        editingReward = reward
+        title = reward.title
+        provider = reward.provider
+        requiredPoints = reward.requiredPoints.toString()
+        valueCents = reward.valueCents.toString()
+        validationError = null
+        showDialog = true
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -467,7 +688,16 @@ internal fun AdminRewardsModule(
     ) {
         if (access.hasPermission(AdminPermission.REWARDS_MANAGE)) {
             item {
-                PrimaryButton(text = "Add Catalog Reward", onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth())
+                PrimaryButton(text = "Add Catalog Reward", onClick = ::openCreate, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        if (state.rewards.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Outlined.CardGiftcard,
+                    title = "No catalog rewards",
+                    message = "Add a reward item above so members can redeem earned points.",
+                )
             }
         }
         items(state.rewards, key = { it.id }) { reward ->
@@ -484,13 +714,29 @@ internal fun AdminRewardsModule(
                     StatusBadge(if (reward.isAvailable) "Active" else "Hidden", if (reward.isAvailable) BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
                 }
                 if (access.hasPermission(AdminPermission.REWARDS_MANAGE)) {
-                    OutlinedButton(onClick = { viewModel.saveReward(reward.copy(isAvailable = !reward.isAvailable)) }) {
-                        Text(if (reward.isAvailable) "Pause Reward" else "Enable Reward")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = { openEdit(reward) }) { Text("Edit") }
+                        OutlinedButton(onClick = { viewModel.saveReward(reward.copy(isAvailable = !reward.isAvailable)) }) {
+                            Text(if (reward.isAvailable) "Pause Reward" else "Enable Reward")
+                        }
                     }
                 }
             }
         }
         item { Text("Recent Redemptions (${state.redemptions.size})", style = MaterialTheme.typography.titleMedium) }
+        if (state.redemptions.isEmpty()) {
+            item {
+                Text(
+                    "No reward redemptions recorded yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+        }
         items(state.redemptions, key = { it.id }) { red ->
             AdminSectionCard {
                 MetricRow("${red.rewardId} · ${red.userId.take(8)}…", "${red.pointsSpent} pts")
@@ -498,34 +744,59 @@ internal fun AdminRewardsModule(
         }
     }
 
-    if (showCreate) {
+    if (showDialog) {
         AlertDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("Add Reward Item") },
+            onDismissRequest = { showDialog = false },
+            title = { Text(if (editingReward == null) "Add Reward Item" else "Edit Reward Item") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true)
-                    OutlinedTextField(provider, { provider = it }, label = { Text("Provider") }, singleLine = true)
-                    OutlinedTextField(requiredPoints, { requiredPoints = it.filter(Char::isDigit) }, label = { Text("Required points") }, singleLine = true)
-                    OutlinedTextField(valueCents, { valueCents = it.filter(Char::isDigit) }, label = { Text("Value cents") }, singleLine = true)
+                    OutlinedTextField(title, { title = it; validationError = null }, label = { Text("Title (required)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(provider, { provider = it; validationError = null }, label = { Text("Provider (required)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(requiredPoints, { requiredPoints = it.filter(Char::isDigit); validationError = null }, label = { Text("Required points") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(valueCents, { valueCents = it.filter(Char::isDigit); validationError = null }, label = { Text("Value cents") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    validationError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.saveReward(
-                        AdminRewardDto(
-                            id = "rw_${UUID.randomUUID().toString().take(8)}",
-                            title = title.trim().ifBlank { "New Reward" },
-                            provider = provider.trim().ifBlank { "Amberly" },
-                            category = "GIFT_CARDS",
-                            requiredPoints = requiredPoints.toIntOrNull() ?: 500,
-                            valueCents = valueCents.toLongOrNull() ?: 500L,
-                        ),
-                    )
-                    showCreate = false
+                    val cleanTitle = title.trim()
+                    val cleanProvider = provider.trim()
+                    val pts = requiredPoints.toIntOrNull() ?: 0
+                    val cents = valueCents.toLongOrNull() ?: 0L
+                    when {
+                        cleanTitle.isEmpty() || cleanProvider.isEmpty() ->
+                            validationError = "Enter both a title and provider."
+                        pts <= 0 || cents <= 0L ->
+                            validationError = "Points and value cents must both be greater than 0."
+                        else -> {
+                            val base = editingReward
+                            viewModel.saveReward(
+                                if (base != null) {
+                                    base.copy(
+                                        title = cleanTitle,
+                                        provider = cleanProvider,
+                                        requiredPoints = pts,
+                                        valueCents = cents,
+                                    )
+                                } else {
+                                    AdminRewardDto(
+                                        id = "rw_${UUID.randomUUID().toString().take(8)}",
+                                        title = cleanTitle,
+                                        provider = cleanProvider,
+                                        category = "GIFT_CARDS",
+                                        requiredPoints = pts,
+                                        valueCents = cents,
+                                    )
+                                },
+                            )
+                            showDialog = false
+                        }
+                    }
                 }) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { showDialog = false }) { Text("Cancel") } },
         )
     }
 }

@@ -108,6 +108,15 @@ class SupabaseAuthRepository(
         }
     }
 
+    fun onDeepLinkFailed(error: Throwable?) {
+        pendingPasswordRecovery = false
+        val mapped = AuthErrorMapper.map(error)
+        _authState.value = AuthSessionState.Error(
+            message = mapped.message,
+            isNetworkError = mapped.isNetworkError,
+        )
+    }
+
     override fun clearError() {
         if (_authState.value is AuthSessionState.Error) {
             _authState.value = if (client == null) AuthSessionState.UnconfiguredOffline else AuthSessionState.SignedOut

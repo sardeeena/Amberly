@@ -179,23 +179,23 @@ class SyncingAmberlyRepository(
         val uid = sb.auth.currentUserOrNull()?.id ?: error("Sign in to submit a support ticket.")
         val inserted = sb.postgrest.from("support_tickets")
             .insert(
-                SupportTicketDto(
-                    userId = uid,
-                    subject = subject.trim(),
-                    category = "GENERAL",
-                    priority = "NORMAL",
-                    status = "OPEN",
-                ),
+                buildJsonObject {
+                    put("user_id", uid)
+                    put("subject", subject.trim())
+                    put("category", "GENERAL")
+                    put("priority", "NORMAL")
+                    put("status", "OPEN")
+                },
             ) { select() }
             .decodeSingle<SupportTicketDto>()
         val ticketId = inserted.id ?: error("Ticket creation returned no ID.")
         sb.postgrest.from("support_messages").insert(
-            SupportMessageDto(
-                ticketId = ticketId,
-                senderId = uid,
-                isStaffReply = false,
-                body = message.trim(),
-            ),
+            buildJsonObject {
+                put("ticket_id", ticketId)
+                put("sender_id", uid)
+                put("is_staff_reply", false)
+                put("body", message.trim())
+            },
         )
         "Support ticket created (#${ticketId.take(8)})."
     }
@@ -210,7 +210,12 @@ class SyncingAmberlyRepository(
 
     override suspend fun completeTask(taskId: String): LedgerOperationResult<WalletLedgerSnapshot> {
         val sb = client
-        if (sb != null && hasActiveSession()) {
+        if (sb != null) {
+            if (!hasActiveSession()) {
+                return LedgerOperationResult.ValidationFailed(
+                    "Sign in to your Amberly account to complete tasks and earn rewards.",
+                )
+            }
             val rpcResult = runCatching {
                 sb.postgrest.rpc(
                     function = "complete_task_atomic",
@@ -227,8 +232,12 @@ class SyncingAmberlyRepository(
             }
             val status = rpcResult.getOrNull()?.get("status")?.jsonPrimitive?.contentOrNull
             if (status == "DUPLICATE_IGNORED") {
+                syncFromServer()
                 return LedgerOperationResult.DuplicateIgnored("Task reward already credited on server.")
             }
+            val localResult = local.completeTask(taskId)
+            syncFromServer()
+            return localResult
         }
         return local.completeTask(taskId)
     }
@@ -246,7 +255,12 @@ class SyncingAmberlyRepository(
         idempotencyKey: String,
     ): LedgerOperationResult<RewardRedemptionRecord> {
         val sb = client
-        if (sb != null && hasActiveSession()) {
+        if (sb != null) {
+            if (!hasActiveSession()) {
+                return LedgerOperationResult.ValidationFailed(
+                    "Sign in to your Amberly account to redeem rewards.",
+                )
+            }
             val rpcResult = runCatching {
                 sb.postgrest.rpc(
                     function = "redeem_reward_atomic",
@@ -263,8 +277,12 @@ class SyncingAmberlyRepository(
             }
             val status = rpcResult.getOrNull()?.get("status")?.jsonPrimitive?.contentOrNull
             if (status == "DUPLICATE_IGNORED") {
+                syncFromServer()
                 return LedgerOperationResult.DuplicateIgnored("Duplicate redemption blocked by server.")
             }
+            val localResult = local.redeemReward(rewardId, idempotencyKey)
+            syncFromServer()
+            return localResult
         }
         return local.redeemReward(rewardId, idempotencyKey)
     }
@@ -276,42 +294,51 @@ class SyncingAmberlyRepository(
         simulateFailure: Boolean,
     ): LedgerOperationResult<WithdrawalExecutionResult> {
         val sb = client
-        if (sb != null && hasActiveSession() && !simulateFailure) {
-            val amountCents = FinancialCalculator.parseUsdToCents(rawAmountInput)
-                ?: return LedgerOperationResult.ValidationFailed("Enter a valid positive amount.")
-            val rpcResult = runCatching {
-                sb.postgrest.rpc(
-                    function = "request_withdrawal_atomic",
-                    parameters = buildJsonObject {
-                        put("p_method_id", method.id)
-                        put("p_method_name", method.name)
-                        put("p_amount_cents", amountCents)
-                        put("p_idempotency_key", idempotencyKey)
-                    },
-                ).decodeAs<JsonObject>()
+        if (sb != null) {
+            if (!simulateFailure) {
+                if (!hasActiveSession()) {
+                    return LedgerOperationResult.ValidationFailed(
+                        "Sign in to your Amberly account to submit a withdrawal request.",
+                    )
+                }
+                val amountCents = FinancialCalculator.parseUsdToCents(rawAmountInput)
+                    ?: return LedgerOperationResult.ValidationFailed("Enter a valid positive amount.")
+                val rpcResult = runCatching {
+                    sb.postgrest.rpc(
+                        function = "request_withdrawal_atomic",
+                        parameters = buildJsonObject {
+                            put("p_method_id", method.id)
+                            put("p_method_name", method.name)
+                            put("p_amount_cents", amountCents)
+                            put("p_idempotency_key", idempotencyKey)
+                        },
+                    ).decodeAs<JsonObject>()
+                }
+                if (rpcResult.isFailure) {
+                    return LedgerOperationResult.ValidationFailed(
+                        rpcResult.exceptionOrNull()?.message ?: "Withdrawal request rejected by server.",
+                    )
+                }
+                val body = rpcResult.getOrNull()
+                val status = body?.get("status")?.jsonPrimitive?.contentOrNull
+                if (status == "DUPLICATE_IGNORED") {
+                    syncFromServer()
+                    return LedgerOperationResult.DuplicateIgnored("Duplicate withdrawal blocked by server.")
+                }
+                val localResult = local.submitWithdrawal(method, rawAmountInput, idempotencyKey, false)
+                syncFromServer()
+                if (localResult is LedgerOperationResult.Success) {
+                    val serverRef = body?.get("reference_code")?.jsonPrimitive?.contentOrNull
+                    val serverFee = body?.get("fee_cents")?.jsonPrimitive?.longOrNull
+                    return LedgerOperationResult.Success(
+                        localResult.value.copy(
+                            referenceCode = serverRef ?: localResult.value.referenceCode,
+                            feeCents = serverFee ?: localResult.value.feeCents,
+                        ),
+                    )
+                }
+                return localResult
             }
-            if (rpcResult.isFailure) {
-                return LedgerOperationResult.ValidationFailed(
-                    rpcResult.exceptionOrNull()?.message ?: "Withdrawal request rejected by server.",
-                )
-            }
-            val body = rpcResult.getOrNull()
-            val status = body?.get("status")?.jsonPrimitive?.contentOrNull
-            if (status == "DUPLICATE_IGNORED") {
-                return LedgerOperationResult.DuplicateIgnored("Duplicate withdrawal blocked by server.")
-            }
-            val localResult = local.submitWithdrawal(method, rawAmountInput, idempotencyKey, false)
-            if (localResult is LedgerOperationResult.Success) {
-                val serverRef = body?.get("reference_code")?.jsonPrimitive?.contentOrNull
-                val serverFee = body?.get("fee_cents")?.jsonPrimitive?.longOrNull
-                return LedgerOperationResult.Success(
-                    localResult.value.copy(
-                        referenceCode = serverRef ?: localResult.value.referenceCode,
-                        feeCents = serverFee ?: localResult.value.feeCents,
-                    ),
-                )
-            }
-            return localResult
         }
         return local.submitWithdrawal(method, rawAmountInput, idempotencyKey, simulateFailure)
     }

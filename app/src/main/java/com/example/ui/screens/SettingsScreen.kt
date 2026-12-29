@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AppCurrency
 import com.example.data.AppSettings
+import com.example.domain.AuthSessionState
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.SubScreenHeader
 import com.example.ui.state.RewardsUiState
@@ -50,9 +51,14 @@ fun SettingsScreen(
     onUpdateLanguage: (String) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onShowMessage: (String) -> Unit,
+    authState: AuthSessionState = AuthSessionState.UnconfiguredOffline,
+    onOpenAuth: () -> Unit = {},
+    onSignOut: () -> Unit = {},
 ) {
     val ext = AmberlyThemeDefaults.colors
     val settings = state.settings
+    val isAuthenticated = authState is AuthSessionState.Authenticated
+    val isCloudConfigured = authState !is AuthSessionState.UnconfiguredOffline
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showTermsDialog by remember { mutableStateOf(false) }
@@ -77,13 +83,24 @@ fun SettingsScreen(
                     SettingsNavRow(
                         title = "Full name",
                         value = state.user.name,
-                        onClick = { onShowMessage("Profile editing is disabled in this prototype") },
+                        onClick = {
+                            onShowMessage(
+                                if (isAuthenticated) "Profile details sync from your Amberly account"
+                                else "Sign in to manage your Amberly profile details",
+                            )
+                        },
                     )
                     HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsNavRow(
                         title = "Email address",
                         value = state.user.email,
-                        onClick = { onShowMessage("Email verification is disabled in this prototype") },
+                        onClick = {
+                            if (isAuthenticated) {
+                                onShowMessage("Verified email is tied to your Supabase sign-in")
+                            } else {
+                                onOpenAuth()
+                            }
+                        },
                     )
                 }
             }
@@ -174,7 +191,9 @@ fun SettingsScreen(
             // Logout
             item {
                 Surface(
-                    onClick = { showLogoutDialog = true },
+                    onClick = {
+                        if (isAuthenticated) showLogoutDialog = true else onOpenAuth()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings_logout_button"),
@@ -196,9 +215,9 @@ fun SettingsScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "Log out",
+                            text = if (isAuthenticated) "Sign out" else "Sign in / Account",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = ext.error,
+                            color = if (isAuthenticated) ext.error else MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
@@ -308,7 +327,11 @@ fun SettingsScreen(
             title = { Text("Terms & Privacy", style = MaterialTheme.typography.headlineSmall) },
             text = {
                 Text(
-                    text = "This application is a visual prototype created with local mock data. No personal account data is transmitted to external servers, and no real financial transactions occur.",
+                    text = if (isCloudConfigured) {
+                        "When signed in, Amberly syncs your account profile, wallet ledger, task submissions, and support tickets with Supabase. Local Room and DataStore caches remain on device for offline viewing. Real-money payouts are locked off in this build — all withdrawals are simulated ledger records only."
+                    } else {
+                        "Amberly is currently running in offline cache mode with local sample data. No personal data is sent to external servers, and no real financial transactions occur."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -321,12 +344,12 @@ fun SettingsScreen(
 
     if (showLogoutDialog) {
         ConfirmActionDialog(
-            title = "Log out of preview?",
-            body = "Because this is a visual prototype with no active authentication, your mock session remains available.",
-            confirmLabel = "Simulate logout",
+            title = "Sign out of Amberly?",
+            body = "Your active Supabase session will be closed on this device. Cached items remain safe until you sign in again.",
+            confirmLabel = "Sign out",
             onConfirm = {
                 showLogoutDialog = false
-                onShowMessage("Logged out (prototype preview)")
+                onSignOut()
             },
             onDismiss = { showLogoutDialog = false },
         )

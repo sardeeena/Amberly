@@ -59,6 +59,7 @@ import com.example.ui.theme.tabular
 @Composable
 fun WithdrawScreen(
     state: RewardsUiState,
+    isCloudMode: Boolean = false,
     onBack: () -> Unit,
     onSelectMethod: (String) -> Unit,
     onAmountChange: (String) -> Unit,
@@ -121,7 +122,11 @@ fun WithdrawScreen(
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
                             Text(
-                                text = "Updating local Room ledger safely. No real payment is processed.",
+                                text = if (isCloudMode) {
+                                    "Recording simulated withdrawal in your Amberly ledger. No real payment is processed."
+                                } else {
+                                    "Updating local Room ledger safely. No real payment is processed."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -487,8 +492,12 @@ fun WithdrawScreen(
     val confirmState = state.withdrawalState
     if (confirmState is WithdrawalState.Confirming) {
         ConfirmActionDialog(
-            title = "Confirm prototype request?",
-            body = "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in local prototype storage — no real transfer occurs.",
+            title = "Confirm simulated request?",
+            body = if (isCloudMode) {
+                "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in your Amberly ledger — real payouts remain disabled."
+            } else {
+                "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in local cache storage — no real transfer occurs."
+            },
             confirmLabel = "Submit request",
             onConfirm = { onConfirmWithdrawal(false) },
             onDismiss = onResetState,

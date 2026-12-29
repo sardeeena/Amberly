@@ -112,7 +112,8 @@ class MainActivity : ComponentActivity() {
         if (kind == SupabaseDeepLinks.LinkKind.UNRECOGNIZED) return
         if (supabaseClient != null) {
             runCatching { supabaseClient.handleDeeplinks(intent) }
-            authRepository.onDeepLinkReceived(kind)
+                .onSuccess { authRepository.onDeepLinkReceived(kind) }
+                .onFailure { err -> authRepository.onDeepLinkFailed(err) }
         }
     }
 }
@@ -141,10 +142,13 @@ fun AmberlyApp(
         }
     }
 
-    // Hydrate Room local cache whenever a real Supabase session becomes active.
+    // Bind authenticated profile & hydrate Room local cache when a real Supabase session becomes active.
     LaunchedEffect(authState) {
+        viewModel.bindAuthenticatedUser(authState.currentAccess)
         if (authState is AuthSessionState.Authenticated && repository is SyncingAmberlyRepository) {
-            repository.syncFromServer()
+            repository.syncFromServer().onFailure { err ->
+                viewModel.showMessage("Cloud sync failed: ${err.message ?: "Check your connection and retry."}")
+            }
         }
     }
 
@@ -255,9 +259,11 @@ fun AmberlyApp(
                     arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
                 ) { entry ->
                     val taskId = entry.arguments?.getString("taskId").orEmpty()
+                    val isCloudMode = authState !is AuthSessionState.UnconfiguredOffline
                     TaskDetailScreen(
                         task = state.tasks.firstOrNull { it.id == taskId },
                         currency = state.settings.currency,
+                        isCloudMode = isCloudMode,
                         onBack = { navController.popBackStack() },
                         onStartSurvey = { id ->
                             viewModel.startTask(id)
@@ -265,7 +271,7 @@ fun AmberlyApp(
                         },
                         onStartTask = { id ->
                             viewModel.startTask(id)
-                            viewModel.showMessage("Task started — submit demo completion when ready")
+                            viewModel.showMessage("Task started — submit completion when ready")
                         },
                         onCompleteTask = viewModel::completeTask,
                     )
@@ -276,14 +282,16 @@ fun AmberlyApp(
                     arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
                 ) { entry ->
                     val taskId = entry.arguments?.getString("taskId").orEmpty()
+                    val isCloudMode = authState !is AuthSessionState.UnconfiguredOffline
                     SurveyScreen(
                         task = state.tasks.firstOrNull { it.id == taskId },
                         currency = state.settings.currency,
                         savedDraft = state.surveyDrafts[taskId],
+                        isCloudMode = isCloudMode,
                         onSaveDraft = viewModel::saveSurveyDraft,
                         onClearDraft = viewModel::clearSurveyDraft,
                         onBack = { navController.popBackStack() },
-                        onCompleteSurvey = viewModel::completeTask,
+                        onCompleteSurvey = viewModel::completeTaskAndAwait,
                         onGoToWallet = {
                             navController.popBackStack(AppRoutes.HOME, inclusive = false)
                             navigateToTopLevel(AppRoutes.WALLET)
@@ -292,8 +300,10 @@ fun AmberlyApp(
                 }
 
                 composable(AppRoutes.WITHDRAW) {
+                    val isCloudMode = authState !is AuthSessionState.UnconfiguredOffline
                     WithdrawScreen(
                         state = state,
+                        isCloudMode = isCloudMode,
                         onBack = { navController.popBackStack() },
                         onSelectMethod = viewModel::selectPaymentMethod,
                         onAmountChange = viewModel::updateWithdrawalAmount,
@@ -318,11 +328,19 @@ fun AmberlyApp(
                 composable(AppRoutes.SETTINGS) {
                     SettingsScreen(
                         state = state,
+                        authState = authState,
                         onBack = { navController.popBackStack() },
                         onUpdateCurrency = viewModel::updateCurrency,
                         onUpdateLanguage = viewModel::updateLanguage,
                         onUpdateSettings = viewModel::updateSettings,
                         onShowMessage = viewModel::showMessage,
+                        onOpenAuth = { showAuthDialog = true },
+                        onSignOut = {
+                            scope.launch {
+                                authRepository?.signOut()
+                                viewModel.showMessage("Signed out")
+                            }
+                        },
                     )
                 }
 
@@ -333,13 +351,7 @@ fun AmberlyApp(
                         onShowMessage = viewModel::showMessage,
                         isCloudAuthenticated = isAuthed,
                         onSubmitSupportTicket = if (repository is SyncingAmberlyRepository) {
-                            { subject, body ->
-                                scope.launch {
-                                    repository.submitSupportTicket(subject, body)
-                                        .onSuccess(viewModel::showMessage)
-                                        .onFailure { err -> viewModel.showMessage(err.message ?: "Ticket failed") }
-                                }
-                            }
+                            { subject, body -> repository.submitSupportTicket(subject, body) }
                         } else null,
                     )
                 }
@@ -354,6 +366,7 @@ fun AmberlyApp(
                 composable(AppRoutes.ABOUT) {
                     AboutScreen(
                         onBack = { navController.popBackStack() },
+                        isCloudMode = authState !is AuthSessionState.UnconfiguredOffline,
                     )
                 }
 

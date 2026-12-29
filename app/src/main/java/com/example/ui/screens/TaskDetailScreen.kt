@@ -54,6 +54,7 @@ import com.example.ui.theme.tabular
 fun TaskDetailScreen(
     task: RewardTask?,
     currency: AppCurrency,
+    isCloudMode: Boolean = false,
     onBack: () -> Unit,
     onStartSurvey: (String) -> Unit,
     onStartTask: (String) -> Unit,
@@ -296,7 +297,11 @@ fun TaskDetailScreen(
 
             item {
                 PrototypeBanner(
-                    text = "Local prototype · Completion credits are saved in Room with duplicate protection",
+                    text = if (isCloudMode) {
+                        "Synced ledger · Verified completions are credited once with idempotency protection"
+                    } else {
+                        "Offline cache mode · Completion credits are saved locally with duplicate protection"
+                    },
                 )
             }
         }
@@ -342,7 +347,7 @@ fun TaskDetailScreen(
                             testTag = "start_survey_button",
                         )
                         isInProgress -> PrimaryButton(
-                            text = "Submit Demo Completion",
+                            text = if (isCloudMode) "Submit Completion" else "Submit Demo Completion",
                             onClick = { onCompleteTask(task.id) },
                             icon = Icons.Outlined.CheckCircle,
                             modifier = Modifier.fillMaxWidth(),

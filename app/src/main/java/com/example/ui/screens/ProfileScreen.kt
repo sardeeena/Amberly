@@ -226,6 +226,13 @@ fun ProfileScreen(
                             onClick = onSignOut,
                             testTag = "profile_menu_signout",
                         )
+                        is AuthSessionState.Error -> ProfileMenuRow(
+                            icon = Icons.Outlined.Lock,
+                            title = "Account error — Tap to retry",
+                            subtitle = auth.message,
+                            onClick = onOpenAuth,
+                            testTag = "profile_menu_auth_error",
+                        )
                         is AuthSessionState.UnconfiguredOffline -> ProfileMenuRow(
                             icon = Icons.Outlined.Lock,
                             title = "Cloud account & sync",
@@ -491,6 +498,7 @@ fun MyActivityScreen(
 @Composable
 fun AboutScreen(
     onBack: () -> Unit,
+    isCloudMode: Boolean = false,
 ) {
     val ext = AmberlyThemeDefaults.colors
     Column(
@@ -513,7 +521,7 @@ fun AboutScreen(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Version ${BrandConfig.APP_VERSION} · Warm Modern Rewards Prototype",
+                text = "Version ${BrandConfig.APP_VERSION} · Warm Modern Rewards",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -524,7 +532,7 @@ fun AboutScreen(
                 border = BorderStroke(1.dp, ext.border),
             ) {
                 Text(
-                    text = "${BrandConfig.APP_NAME} is an original consumer rewards interface designed around calm warmth, clear financial legibility, and effortless task discovery. Branding, theme tokens, and data sources are centralized for easy customization and future backend integration.",
+                    text = "${BrandConfig.APP_NAME} is an original consumer rewards interface designed around calm warmth, clear financial legibility, and effortless task discovery. Data syncs through Supabase when configured, backed by Room and DataStore offline caches.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -532,7 +540,11 @@ fun AboutScreen(
                 )
             }
             PrototypeBanner(
-                text = "Prototype milestone · No backend, authentication, or real payout systems attached.",
+                text = if (isCloudMode) {
+                    "Supabase connected · Real-money payouts remain locked off (simulated ledger only)."
+                } else {
+                    "Offline cache mode · Real-money payouts remain locked off."
+                },
             )
         }
     }

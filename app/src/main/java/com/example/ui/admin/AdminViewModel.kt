@@ -27,6 +27,7 @@ import com.example.data.remote.WithdrawalRequestDto
 import com.example.domain.AccessContext
 import com.example.domain.AdminModule
 import com.example.domain.AdminPermission
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,7 +76,7 @@ class AdminViewModel(
     val state: StateFlow<AdminUiState> = _state.asStateFlow()
 
     private var currentAccess: AccessContext? = null
-    private var realtimeStarted = false
+    private var realtimeJob: Job? = null
 
     fun bindAccessContext(access: AccessContext?) {
         currentAccess = access
@@ -85,9 +86,8 @@ class AdminViewModel(
                 _state.update { it.copy(selectedModule = allowed.first()) }
             }
             loadModule(_state.value.selectedModule)
-            if (!realtimeStarted && adminRepository.isConnected && access.hasPermission(AdminPermission.WALLET_VIEW)) {
-                realtimeStarted = true
-                viewModelScope.launch {
+            if (realtimeJob == null && adminRepository.isConnected && access.hasPermission(AdminPermission.WALLET_VIEW)) {
+                realtimeJob = viewModelScope.launch {
                     adminRepository.observeWithdrawalChanges().collect {
                         if (_state.value.selectedModule == AdminModule.WALLET || _state.value.selectedModule == AdminModule.OVERVIEW) {
                             loadModule(_state.value.selectedModule)
@@ -95,6 +95,10 @@ class AdminViewModel(
                     }
                 }
             }
+        } else {
+            realtimeJob?.cancel()
+            realtimeJob = null
+            _state.value = AdminUiState()
         }
     }
 
@@ -241,6 +245,8 @@ class AdminViewModel(
 
     fun clearMessages() = _state.update { it.copy(errorMessage = null, statusMessage = null) }
 
+    fun setValidationError(message: String) = _state.update { it.copy(errorMessage = message) }
+
     // --- Admin Actions (every one guarded by permission + backed by Supabase RPC/RLS) ---
     fun updateUserStatus(userId: String, status: String, reason: String) = runAction(
         permission = AdminPermission.USERS_MANAGE,
@@ -274,9 +280,16 @@ class AdminViewModel(
 
     fun openSurveyQuestions(surveyId: String) {
         viewModelScope.launch {
-            _state.update { it.copy(selectedSurveyId = surveyId) }
+            _state.update {
+                it.copy(
+                    selectedSurveyId = surveyId,
+                    selectedSurveyQuestions = if (it.selectedSurveyId == surveyId) it.selectedSurveyQuestions else emptyList(),
+                    isLoading = true,
+                    errorMessage = null,
+                )
+            }
             adminRepository.listSurveyQuestions(surveyId)
-                .onSuccess { qs -> _state.update { it.copy(selectedSurveyQuestions = qs) } }
+                .onSuccess { qs -> _state.update { it.copy(selectedSurveyQuestions = qs, isLoading = false) } }
                 .onFailure(::handleError)
         }
     }
@@ -323,9 +336,16 @@ class AdminViewModel(
 
     fun openTicket(ticketId: String) {
         viewModelScope.launch {
-            _state.update { it.copy(selectedTicketId = ticketId) }
+            _state.update {
+                it.copy(
+                    selectedTicketId = ticketId,
+                    selectedTicketMessages = if (it.selectedTicketId == ticketId) it.selectedTicketMessages else emptyList(),
+                    isLoading = true,
+                    errorMessage = null,
+                )
+            }
             adminRepository.listTicketMessages(ticketId)
-                .onSuccess { msgs -> _state.update { it.copy(selectedTicketMessages = msgs) } }
+                .onSuccess { msgs -> _state.update { it.copy(selectedTicketMessages = msgs, isLoading = false) } }
                 .onFailure(::handleError)
         }
     }

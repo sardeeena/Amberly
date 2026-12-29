@@ -1,5 +1,11 @@
 package com.example.ui.admin
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +34,7 @@ import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Group
@@ -135,7 +142,6 @@ fun AdminDashboardScreen(
             // Top bar matching Warm Modern Rewards header aesthetic
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.dp, ext.border),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -284,43 +290,72 @@ fun AdminDashboardScreen(
                             )
                         }
                     }
-                    state.errorMessage?.let { err ->
-                        Surface(
-                            color = ext.errorSoft,
-                            border = BorderStroke(1.dp, ext.error.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .semantics { liveRegion = LiveRegionMode.Polite },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    AnimatedVisibility(visible = state.errorMessage != null) {
+                        state.errorMessage?.let { err ->
+                            Surface(
+                                color = ext.errorSoft,
+                                border = BorderStroke(1.dp, ext.error.copy(alpha = 0.35f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .testTag("admin_error_banner")
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
                             ) {
-                                Icon(Icons.Outlined.ErrorOutline, contentDescription = "Error", tint = ext.error, modifier = Modifier.size(18.dp))
-                                Text(err, style = MaterialTheme.typography.bodySmall, color = ext.onErrorSoft, modifier = Modifier.weight(1f))
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Outlined.ErrorOutline, contentDescription = "Error", tint = ext.error, modifier = Modifier.size(18.dp))
+                                    Text(err, style = MaterialTheme.typography.bodySmall, color = ext.onErrorSoft, modifier = Modifier.weight(1f))
+                                    IconButton(
+                                        onClick = viewModel::clearMessages,
+                                        modifier = Modifier.testTag("admin_error_dismiss_button"),
+                                    ) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Dismiss error", tint = ext.onErrorSoft, modifier = Modifier.size(18.dp))
+                                    }
+                                }
                             }
                         }
                     }
-                    state.statusMessage?.let { msg ->
-                        Surface(
-                            color = ext.successSoft,
-                            border = BorderStroke(1.dp, ext.success.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .semantics { liveRegion = LiveRegionMode.Polite },
-                        ) {
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = ext.onSuccessSoft, modifier = Modifier.padding(12.dp))
+                    AnimatedVisibility(visible = state.statusMessage != null) {
+                        state.statusMessage?.let { msg ->
+                            Surface(
+                                color = ext.successSoft,
+                                border = BorderStroke(1.dp, ext.success.copy(alpha = 0.35f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .testTag("admin_status_banner")
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(msg, style = MaterialTheme.typography.bodySmall, color = ext.onSuccessSoft, modifier = Modifier.weight(1f))
+                                    IconButton(
+                                        onClick = viewModel::clearMessages,
+                                        modifier = Modifier.testTag("admin_status_dismiss_button"),
+                                    ) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Dismiss status", tint = ext.onSuccessSoft, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
                         }
                     }
 
                     // Active Module Content
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        when (state.selectedModule) {
+                    AnimatedContent(
+                        targetState = state.selectedModule,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+                        label = "admin_module_transition",
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    ) { activeModule ->
+                        when (activeModule) {
                             AdminModule.OVERVIEW -> AdminOverviewModule(state, viewModel::selectModule)
                             AdminModule.USERS -> AdminUsersModule(state, access, viewModel)
                             AdminModule.TASKS -> AdminTasksModule(state, access, viewModel)

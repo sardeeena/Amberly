@@ -1,8 +1,12 @@
 package com.example.ui.admin
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -17,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,10 +36,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.AppCurrency
-import com.example.data.CurrencyFormatter
 import com.example.domain.StaffRole
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.tabular
@@ -87,8 +94,16 @@ internal fun AdminAnalyticsModule(
             item {
                 AdminSectionCard {
                     Text("Redemptions by Category", style = MaterialTheme.typography.titleMedium)
-                    series.redemptionsByCategory.forEach { cat ->
-                        MetricRow(cat.category, cat.count.toString())
+                    if (series.redemptionsByCategory.isEmpty()) {
+                        Text(
+                            "No redemptions recorded in this period.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        series.redemptionsByCategory.forEach { cat ->
+                            MetricRow(cat.category, cat.count.toString())
+                        }
                     }
                 }
             }
@@ -101,6 +116,13 @@ private fun SimpleBarChart(
     values: List<Float>,
     barColor: androidx.compose.ui.graphics.Color,
 ) {
+    var revealed by remember(values) { mutableStateOf(false) }
+    LaunchedEffect(values) { revealed = true }
+    val growth by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(durationMillis = 360),
+        label = "bar_chart_growth",
+    )
     val max = (values.maxOrNull() ?: 1f).coerceAtLeast(1f)
     Canvas(
         modifier = Modifier
@@ -111,7 +133,7 @@ private fun SimpleBarChart(
         val spacing = 8.dp.toPx()
         val barWidth = ((size.width - spacing * (values.size - 1)) / values.size).coerceAtLeast(4f)
         values.forEachIndexed { idx, value ->
-            val ratio = (value / max).coerceIn(0f, 1f)
+            val ratio = (value / max).coerceIn(0f, 1f) * growth
             val barHeight = (size.height * ratio).coerceAtLeast(4f)
             drawRoundRect(
                 color = barColor,
@@ -124,6 +146,7 @@ private fun SimpleBarChart(
 }
 
 // --- 11. STAFF & PERMISSIONS ---
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdminStaffModule(
     state: AdminUiState,
@@ -147,17 +170,34 @@ internal fun AdminStaffModule(
                 }
             }
         }
+        if (state.users.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Outlined.AdminPanelSettings,
+                    title = "No accounts loaded",
+                    message = "Sync with Supabase to manage staff role assignments.",
+                )
+            }
+        }
         items(state.users, key = { it.id }) { user ->
             val assigned = rolesByUser[user.id].orEmpty().map { it.roleCode }.toSet()
             AdminSectionCard {
                 Text(user.fullName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                 Text(user.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    assigned.forEach { code ->
-                        StatusBadge(code, BadgeTone.ACCENT)
+                if (assigned.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        assigned.forEach { code ->
+                            StatusBadge(code, BadgeTone.ACCENT)
+                        }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     listOf(StaffRole.ADMIN, StaffRole.FINANCE_MANAGER, StaffRole.SUPPORT_MANAGER).forEach { role ->
                         val has = role.code in assigned
                         OutlinedButton(onClick = { viewModel.assignStaffRole(user.id, role.code, !has) }) {
@@ -183,6 +223,7 @@ internal fun AdminPlatformSettingsModule(
     var feeThresholdCents by remember(current) { mutableStateOf(current?.bankFeeThresholdCents?.toString() ?: "2500") }
     var underThresholdFeeCents by remember(current) { mutableStateOf(current?.bankUnderThresholdFeeCents?.toString() ?: "50") }
     var maintenance by remember(current) { mutableStateOf(current?.maintenanceMode ?: false) }
+    var validationError by remember(current) { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -190,48 +231,75 @@ internal fun AdminPlatformSettingsModule(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { AdminSimulatedNotice() }
-        item {
-            AdminSectionCard {
-                Text("Rewards & Ledger Rules", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(pointsPerUsd, { pointsPerUsd = it.filter(Char::isDigit) }, label = { Text("Points per $1.00 USD") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(minWithdrawalCents, { minWithdrawalCents = it.filter(Char::isDigit) }, label = { Text("Min withdrawal (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(maxWithdrawalCents, { maxWithdrawalCents = it.filter(Char::isDigit) }, label = { Text("Max withdrawal (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(feeThresholdCents, { feeThresholdCents = it.filter(Char::isDigit) }, label = { Text("Bank fee threshold (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(underThresholdFeeCents, { underThresholdFeeCents = it.filter(Char::isDigit) }, label = { Text("Bank fee below threshold (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Maintenance mode", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = maintenance, onCheckedChange = { maintenance = it })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Real payouts (Locked OFF)", style = MaterialTheme.typography.bodyMedium)
-                        Text("Disabled by policy & database CHECK constraint", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (current == null) {
+            item {
+                AdminSectionCard {
+                    Text("Platform settings unavailable", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Connect Supabase with SETTINGS_MANAGE permission to load and edit live platform rules.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = viewModel::refreshCurrentModule) {
+                        Text("Retry")
                     }
-                    Switch(checked = false, onCheckedChange = {}, enabled = false)
                 }
-                if (current != null) {
+            }
+        } else {
+            item {
+                AdminSectionCard {
+                    Text("Rewards & Ledger Rules", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(pointsPerUsd, { pointsPerUsd = it.filter(Char::isDigit); validationError = null }, label = { Text("Points per $1.00 USD") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(minWithdrawalCents, { minWithdrawalCents = it.filter(Char::isDigit); validationError = null }, label = { Text("Min withdrawal (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(maxWithdrawalCents, { maxWithdrawalCents = it.filter(Char::isDigit); validationError = null }, label = { Text("Max withdrawal (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(feeThresholdCents, { feeThresholdCents = it.filter(Char::isDigit); validationError = null }, label = { Text("Bank fee threshold (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(underThresholdFeeCents, { underThresholdFeeCents = it.filter(Char::isDigit); validationError = null }, label = { Text("Bank fee below threshold (cents)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    validationError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Maintenance mode", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = maintenance, onCheckedChange = { maintenance = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Real payouts (Locked OFF)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Disabled by policy & database CHECK constraint", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = false, onCheckedChange = {}, enabled = false)
+                    }
                     PrimaryButton(
                         text = "Save Platform Settings",
                         onClick = {
-                            viewModel.savePlatformSettings(
-                                current.copy(
-                                    pointsPerUsd = pointsPerUsd.toIntOrNull() ?: current.pointsPerUsd,
-                                    minWithdrawalCents = minWithdrawalCents.toLongOrNull() ?: current.minWithdrawalCents,
-                                    maxWithdrawalCents = maxWithdrawalCents.toLongOrNull() ?: current.maxWithdrawalCents,
-                                    bankFeeThresholdCents = feeThresholdCents.toLongOrNull() ?: current.bankFeeThresholdCents,
-                                    bankUnderThresholdFeeCents = underThresholdFeeCents.toLongOrNull() ?: current.bankUnderThresholdFeeCents,
-                                    maintenanceMode = maintenance,
-                                    realPaymentsEnabled = false,
-                                ),
-                            )
+                            val ppu = pointsPerUsd.toIntOrNull() ?: 0
+                            val minC = minWithdrawalCents.toLongOrNull() ?: 0L
+                            val maxC = maxWithdrawalCents.toLongOrNull() ?: 0L
+                            val thresh = feeThresholdCents.toLongOrNull() ?: 0L
+                            val fee = underThresholdFeeCents.toLongOrNull() ?: 0L
+                            when {
+                                ppu <= 0 -> validationError = "Points per USD must be greater than 0."
+                                minC <= 0L -> validationError = "Minimum withdrawal must be greater than 0 cents."
+                                maxC < minC -> validationError = "Maximum withdrawal must be at least the minimum."
+                                else -> viewModel.savePlatformSettings(
+                                    current.copy(
+                                        pointsPerUsd = ppu,
+                                        minWithdrawalCents = minC,
+                                        maxWithdrawalCents = maxC,
+                                        bankFeeThresholdCents = thresh,
+                                        bankUnderThresholdFeeCents = fee,
+                                        maintenanceMode = maintenance,
+                                        realPaymentsEnabled = false,
+                                    ),
+                                )
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -265,6 +333,19 @@ internal fun AdminAuditLogsModule(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        if (filtered.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Outlined.History,
+                    title = if (state.auditSearch.isBlank()) "No audit logs yet" else "No matching logs",
+                    message = if (state.auditSearch.isBlank()) {
+                        "Immutable staff actions will be logged here automatically."
+                    } else {
+                        "Try adjusting your search filter."
+                    },
+                )
+            }
         }
         items(filtered, key = { it.id }) { log ->
             AdminSectionCard {
