@@ -1,0 +1,6 @@
+{
+  "name": "Amberly",
+  "description": "Warm modern consumer rewards app for surveys, tasks, offers, points, and wallet payouts",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

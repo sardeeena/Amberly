@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Amberly</string>
+    <string name="brand_tagline">Everyday rewards, warmed up</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_rewards">Rewards</string>
+    <string name="nav_wallet">Wallet</string>
+    <string name="nav_profile">Profile</string>
+    <string name="prototype_notice">Visual prototype · No real payouts or charges</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_profile">Open profile</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_search">Search tasks</string>
+    <string name="cd_filter">Filter options</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_close">Close</string>
+</resources>
