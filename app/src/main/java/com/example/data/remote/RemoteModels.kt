@@ -155,6 +155,7 @@ data class AdminRewardDto(
 @Serializable
 data class RewardRedemptionDto(
     val id: String,
+    @SerialName("idempotency_key") val idempotencyKey: String = "",
     @SerialName("user_id") val userId: String,
     @SerialName("reward_id") val rewardId: String,
     @SerialName("points_spent") val pointsSpent: Int,
@@ -166,6 +167,7 @@ data class RewardRedemptionDto(
 @Serializable
 data class WithdrawalRequestDto(
     val id: String,
+    @SerialName("idempotency_key") val idempotencyKey: String = "",
     @SerialName("reference_code") val referenceCode: String,
     @SerialName("user_id") val userId: String,
     @SerialName("method_id") val methodId: String,

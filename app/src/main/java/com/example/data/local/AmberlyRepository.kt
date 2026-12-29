@@ -405,6 +405,7 @@ class LocalAmberlyRepository(
                 is LedgerOperationResult.DuplicateIgnored -> calc
                 is LedgerOperationResult.InsufficientBalance -> calc
                 is LedgerOperationResult.ValidationFailed -> calc
+                is LedgerOperationResult.PendingReconciliation -> calc
             }
         }
     }

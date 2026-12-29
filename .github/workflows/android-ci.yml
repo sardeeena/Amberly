@@ -25,43 +25,106 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Verify Android SDK and accept licenses
+      - name: Verify Android SDK packages and accept licenses
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "${SDK_ROOT}" ]; then
+            echo "::error::Android SDK root not found at ${SDK_ROOT}"
+            exit 1
+          fi
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
           SDKMANAGER=""
           if [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
             SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           elif [ -x "${SDK_ROOT}/tools/bin/sdkmanager" ]; then
             SDKMANAGER="${SDK_ROOT}/tools/bin/sdkmanager"
           fi
+
           if [ -n "${SDKMANAGER}" ]; then
-            yes | "${SDKMANAGER}" --licenses >/dev/null || true
-            "${SDKMANAGER}" "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0" || true
-          else
-            echo "Warning: sdkmanager not found under ${SDK_ROOT}; relying on preinstalled SDK packages."
+            # Accept SDK licenses (ignore only SIGPIPE from `yes` when sdkmanager exits cleanly)
+            { yes || true; } | "${SDKMANAGER}" --licenses >/dev/null
+            "${SDKMANAGER}" --install "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0"
+          fi
+
+          # Explicitly fail if required SDK platforms for compileSdk 37 / Robolectric SDK 36 are absent
+          for required_dir in \
+            "${SDK_ROOT}/platforms/android-36" \
+            "${SDK_ROOT}/platforms/android-37"; do
+            if [ ! -d "${required_dir}" ]; then
+              echo "::error::Required Android SDK platform missing: ${required_dir}"
+              exit 1
+            fi
+          done
+          if [ ! -d "${SDK_ROOT}/build-tools" ] || [ -z "$(ls -A "${SDK_ROOT}/build-tools")" ]; then
+            echo "::error::No Android build-tools installed under ${SDK_ROOT}/build-tools"
+            exit 1
           fi
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run unit and Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Run unit and Robolectric tests (bounded retry on transient Maven 429/5xx only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAX_ATTEMPTS=3
+          DELAYS=(15 45)
+          LOG_FILE="$(mktemp)"
+          trap 'rm -f "${LOG_FILE}"' EXIT
+
+          for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+            echo "=== Running :app:testDebugUnitTest (attempt ${attempt}/${MAX_ATTEMPTS}) ==="
+            set +e
+            ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon 2>&1 | tee "${LOG_FILE}"
+            EXIT_CODE="${PIPESTATUS[0]}"
+            set -e
+
+            if [ "${EXIT_CODE}" -eq 0 ]; then
+              exit 0
+            fi
+
+            # Only retry identifiable transient dependency-download / repository errors (HTTP 429 / 5xx / network reset).
+            # Never retry compilation errors, test assertion failures, or deterministic build failures.
+            if grep -qE "status code 429|HTTP/1\.[01] 429|Too Many Requests|status code 50[234]|Bad Gateway|Service Unavailable|Gateway Timeout|Connection reset|Read timed out|Temporary failure in name resolution" "${LOG_FILE}" \
+              && ! grep -qE "Compilation error|Kotlin compiler:|There were failing tests|AssertionError|AssertionFailedError" "${LOG_FILE}"; then
+              if [ "${attempt}" -lt "${MAX_ATTEMPTS}" ]; then
+                WAIT_SEC="${DELAYS[$((attempt - 1))]}"
+                echo "::warning::Transient repository error detected (attempt ${attempt}/${MAX_ATTEMPTS}). Retrying after ${WAIT_SEC}s..."
+                sleep "${WAIT_SEC}"
+                continue
+              fi
+            fi
+
+            echo "::error::Deterministic failure or retries exhausted (exit code ${EXIT_CODE})."
+            exit "${EXIT_CODE}"
+          done
 
       - name: Run Android Lint
-        run: ./gradlew :app:lintDebug --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:lintDebug --stacktrace --no-daemon
 
       - name: Assemble Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
       - name: Verify Release Kotlin compilation
-        run: ./gradlew :app:compileReleaseKotlin --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:compileReleaseKotlin --stacktrace --no-daemon
 
       - name: Upload test reports
         if: always()

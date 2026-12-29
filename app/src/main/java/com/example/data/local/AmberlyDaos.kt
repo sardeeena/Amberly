@@ -26,6 +26,12 @@ interface TransactionDao {
     @Query("SELECT COUNT(*) FROM transactions WHERE idempotencyKey = :key")
     suspend fun countByIdempotencyKey(key: String): Int
 
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE idempotencyKey = :key LIMIT 1")
+    suspend fun getByIdempotencyKey(key: String): TransactionEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(transaction: TransactionEntity)
 
@@ -34,6 +40,21 @@ interface TransactionDao {
 
     @Query("UPDATE transactions SET status = :newStatus, subtitle = :newSubtitle WHERE id = :id")
     suspend fun updateStatus(id: String, newStatus: String, newSubtitle: String)
+
+    @Query(
+        "UPDATE transactions " +
+            "SET status = :newStatus, subtitle = :newSubtitle, dateLabel = :newDateLabel " +
+            "WHERE id = :id"
+    )
+    suspend fun updateMutableFields(
+        id: String,
+        newStatus: String,
+        newSubtitle: String,
+        newDateLabel: String,
+    )
+
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteById(id: String)
 }
 
 @Dao
@@ -95,6 +116,15 @@ interface RedemptionDao {
     @Query("SELECT COUNT(*) FROM redemptions WHERE rewardId = :rewardId")
     suspend fun countByRewardId(rewardId: String): Int
 
+    @Query("SELECT * FROM redemptions WHERE idempotencyKey = :key LIMIT 1")
+    suspend fun getByIdempotencyKey(key: String): RedemptionEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(record: RedemptionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(record: RedemptionEntity)
+
+    @Query("DELETE FROM redemptions WHERE id = :id")
+    suspend fun deleteById(id: String)
 }

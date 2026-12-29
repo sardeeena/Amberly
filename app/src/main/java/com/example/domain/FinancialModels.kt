@@ -83,6 +83,10 @@ sealed interface LedgerOperationResult<out T> {
         val requiredLabel: String,
         val message: String,
     ) : LedgerOperationResult<Nothing>
+    data class PendingReconciliation(
+        val message: String,
+        val idempotencyKey: String? = null,
+    ) : LedgerOperationResult<Nothing>
 }
 
 sealed interface WithdrawalValidationResult {

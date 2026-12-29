@@ -493,6 +493,9 @@ fun SurveyScreen(
                                             is LedgerOperationResult.InsufficientBalance -> {
                                                 validationError = result.message
                                             }
+                                            is LedgerOperationResult.PendingReconciliation -> {
+                                                validationError = result.message
+                                            }
                                         }
                                     } finally {
                                         isSubmitting = false

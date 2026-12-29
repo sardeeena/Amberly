@@ -307,6 +307,7 @@ class RewardsViewModel(
                 is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
                 is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
                 is LedgerOperationResult.InsufficientBalance -> showMessage(result.message)
+                is LedgerOperationResult.PendingReconciliation -> showMessage(result.message)
             }
             result
         } finally {
@@ -348,6 +349,7 @@ class RewardsViewModel(
                     is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
                     is LedgerOperationResult.InsufficientBalance -> showMessage(result.message)
                     is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
+                    is LedgerOperationResult.PendingReconciliation -> showMessage(result.message)
                 }
             } finally {
                 inFlightRewardIds.remove(rewardId)
@@ -525,6 +527,16 @@ class RewardsViewModel(
                             it.copy(
                                 isWithdrawalInFlight = false,
                                 withdrawalState = WithdrawalState.InvalidAmount(result.reason),
+                            )
+                        }
+                    }
+                    is LedgerOperationResult.PendingReconciliation -> {
+                        // Intentionally keep activeWithdrawalKey intact so a later retry cannot create a duplicate debit.
+                        transient.update {
+                            it.copy(
+                                isWithdrawalInFlight = false,
+                                snackbarMessage = result.message,
+                                withdrawalState = WithdrawalState.InvalidAmount(result.message),
                             )
                         }
                     }
