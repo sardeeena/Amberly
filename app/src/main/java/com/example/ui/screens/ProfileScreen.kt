@@ -21,9 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.BrandConfig
+import com.example.domain.AuthSessionState
 import com.example.domain.TaskAvailability
 import com.example.ui.components.AmberlyLogo
 import com.example.ui.components.BadgeTone
@@ -63,6 +66,10 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit,
     onOpenHelpSupport: () -> Unit,
     onOpenAbout: () -> Unit,
+    authState: AuthSessionState = AuthSessionState.UnconfiguredOffline,
+    onOpenAuth: () -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onOpenAdmin: () -> Unit = {},
 ) {
     val ext = AmberlyThemeDefaults.colors
     val user = state.user
@@ -210,6 +217,41 @@ fun ProfileScreen(
                         onClick = onOpenAbout,
                         testTag = "profile_menu_about",
                     )
+                    HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    when (val auth = authState) {
+                        is AuthSessionState.Authenticated -> ProfileMenuRow(
+                            icon = Icons.Outlined.Lock,
+                            title = "Sign out (${auth.access.email})",
+                            subtitle = "Active Supabase session · ${auth.access.primaryRoleLabel}",
+                            onClick = onSignOut,
+                            testTag = "profile_menu_signout",
+                        )
+                        is AuthSessionState.UnconfiguredOffline -> ProfileMenuRow(
+                            icon = Icons.Outlined.Lock,
+                            title = "Cloud account & sync",
+                            subtitle = "Offline cache mode · Supabase setup info",
+                            onClick = onOpenAuth,
+                            testTag = "profile_menu_auth",
+                        )
+                        else -> ProfileMenuRow(
+                            icon = Icons.Outlined.Lock,
+                            title = "Sign in / Create account",
+                            subtitle = "Connect your Amberly Supabase account",
+                            onClick = onOpenAuth,
+                            testTag = "profile_menu_auth",
+                        )
+                    }
+                    // Strictly hidden from regular users; shown only after server-verified staff RBAC.
+                    if (authState.canAccessAdmin) {
+                        HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        ProfileMenuRow(
+                            icon = Icons.Outlined.AdminPanelSettings,
+                            title = "Admin Console",
+                            subtitle = "Role: ${authState.currentAccess?.primaryRoleLabel ?: "Staff"}",
+                            onClick = onOpenAdmin,
+                            testTag = "profile_menu_admin",
+                        )
+                    }
                 }
             }
         }

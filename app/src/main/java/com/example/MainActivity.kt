@@ -11,7 +11,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -26,8 +29,18 @@ import com.example.data.local.AmberlyDatabase
 import com.example.data.local.AmberlyRepository
 import com.example.data.local.DataStoreSettingsRepository
 import com.example.data.local.LocalAmberlyRepository
+import com.example.data.remote.AdminRepository
+import com.example.data.remote.AuthRepository
+import com.example.data.remote.SupabaseAdminRepository
+import com.example.data.remote.SupabaseAuthRepository
+import com.example.data.remote.SupabaseClientProvider
+import com.example.data.remote.SyncingAmberlyRepository
+import com.example.domain.AuthSessionState
+import com.example.ui.admin.AdminDashboardScreen
+import com.example.ui.admin.AdminViewModel
 import com.example.ui.navigation.AdaptiveAppShell
 import com.example.ui.navigation.AppRoutes
+import kotlinx.coroutines.launch
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.HelpSupportScreen
 import com.example.ui.screens.HomeScreen
@@ -36,6 +49,7 @@ import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RewardsScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SupabaseAuthDialog
 import com.example.ui.screens.SurveyScreen
 import com.example.ui.screens.TaskDetailScreen
 import com.example.ui.screens.TasksScreen
@@ -50,13 +64,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current.applicationContext
-            val repository = remember(context) {
-                LocalAmberlyRepository(
-                    database = AmberlyDatabase.getInstance(context),
-                    settingsStore = DataStoreSettingsRepository(context),
+            val supabaseClient = remember { SupabaseClientProvider.getOrNull() }
+            val authRepository = remember(supabaseClient) { SupabaseAuthRepository(supabaseClient) }
+            val adminRepository = remember(supabaseClient) { SupabaseAdminRepository(supabaseClient) }
+            val repository = remember(context, supabaseClient) {
+                SyncingAmberlyRepository(
+                    local = LocalAmberlyRepository(
+                        database = AmberlyDatabase.getInstance(context),
+                        settingsStore = DataStoreSettingsRepository(context),
+                    ),
+                    client = supabaseClient,
                 )
             }
-            AmberlyApp(repository = repository)
+            AmberlyApp(
+                repository = repository,
+                authRepository = authRepository,
+                adminRepository = adminRepository,
+            )
         }
     }
 }
@@ -65,12 +89,18 @@ class MainActivity : ComponentActivity() {
 fun AmberlyApp(
     repository: AmberlyRepository,
     viewModel: RewardsViewModel = viewModel(factory = RewardsViewModel.Factory(repository)),
+    authRepository: AuthRepository? = null,
+    adminRepository: AdminRepository? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val authState by (authRepository?.authState ?: remember { kotlinx.coroutines.flow.MutableStateFlow<AuthSessionState>(AuthSessionState.UnconfiguredOffline) })
+        .collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    val scope = rememberCoroutineScope()
+    var showAuthDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.snackbarMessage) {
         state.snackbarMessage?.let { msg ->
@@ -165,6 +195,19 @@ fun AmberlyApp(
                         onOpenSettings = { navController.navigate(AppRoutes.SETTINGS) },
                         onOpenHelpSupport = { navController.navigate(AppRoutes.HELP_SUPPORT) },
                         onOpenAbout = { navController.navigate(AppRoutes.ABOUT) },
+                        authState = authState,
+                        onOpenAuth = { showAuthDialog = true },
+                        onSignOut = {
+                            scope.launch {
+                                authRepository?.signOut()
+                                viewModel.showMessage("Signed out")
+                            }
+                        },
+                        onOpenAdmin = {
+                            if (authState.canAccessAdmin) {
+                                navController.navigate(AppRoutes.ADMIN)
+                            }
+                        },
                     )
                 }
 
@@ -263,7 +306,25 @@ fun AmberlyApp(
                         onBack = { navController.popBackStack() },
                     )
                 }
+
+                composable(AppRoutes.ADMIN) {
+                    val safeAdminRepo = remember(adminRepository) { adminRepository ?: SupabaseAdminRepository(null) }
+                    val adminViewModel: AdminViewModel = viewModel(factory = AdminViewModel.Factory(safeAdminRepo))
+                    AdminDashboardScreen(
+                        authState = authState,
+                        viewModel = adminViewModel,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
+        }
+
+        if (showAuthDialog && authRepository != null) {
+            SupabaseAuthDialog(
+                authRepository = authRepository,
+                onDismiss = { showAuthDialog = false },
+                onSuccessMessage = viewModel::showMessage,
+            )
         }
     }
 }

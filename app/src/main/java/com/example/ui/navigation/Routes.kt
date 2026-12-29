@@ -28,6 +28,7 @@ object AppRoutes {
     const val HELP_SUPPORT = "help_support"
     const val MY_ACTIVITY = "my_activity"
     const val ABOUT = "about"
+    const val ADMIN = "admin"
 
     fun taskDetail(taskId: String) = "task_detail/$taskId"
     fun survey(taskId: String) = "survey/$taskId"
