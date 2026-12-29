@@ -117,7 +117,7 @@ class AdminViewModel(
             _state.update {
                 it.copy(
                     isLoading = false,
-                    errorMessage = "Supabase backend is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets.",
+                    errorMessage = "Supabase backend is not configured yet. Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in AI Studio Secrets.",
                 )
             }
             return

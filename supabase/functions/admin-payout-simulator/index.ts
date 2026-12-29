@@ -31,10 +31,16 @@ Deno.serve(async (req) => {
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+  const supabasePublishableKey = Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "";
+  if (!supabaseUrl || !supabasePublishableKey) {
+    return new Response(
+      JSON.stringify({ error: "Server configuration missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY" }),
+      { status: 500, headers: { "Content-Type": "application/json" } },
+    );
+  }
 
   // User-scoped client verifies caller JWT and enforces RLS + backend RPC RBAC.
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  const supabase = createClient(supabaseUrl, supabasePublishableKey, {
     global: { headers: { Authorization: authHeader } },
   });
 

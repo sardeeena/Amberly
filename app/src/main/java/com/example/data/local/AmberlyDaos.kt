@@ -77,6 +77,9 @@ interface NotificationDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: NotificationEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<NotificationEntity>)
+
     @Query("UPDATE notifications SET isUnread = 0 WHERE id = :id")
     suspend fun markRead(id: String)
 

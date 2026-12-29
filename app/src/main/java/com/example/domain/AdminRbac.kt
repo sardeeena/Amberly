@@ -119,7 +119,8 @@ sealed interface AuthSessionState {
     data object Loading : AuthSessionState
     data object SignedOut : AuthSessionState
     data class Authenticated(val access: AccessContext) : AuthSessionState
-    data class Error(val message: String) : AuthSessionState
+    data class PasswordRecovery(val email: String) : AuthSessionState
+    data class Error(val message: String, val isNetworkError: Boolean = false) : AuthSessionState
 
     val canAccessAdmin: Boolean
         get() = (this as? Authenticated)?.access?.canAccessAdmin == true

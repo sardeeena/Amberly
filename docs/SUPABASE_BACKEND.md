@@ -24,14 +24,52 @@ Run in order against your Supabase project (not auto-deployed by this build):
 3. Sign out and sign back in inside Amberly — the **Admin Console** row will appear in **Profile** strictly for verified staff accounts.
 
 ## 4. Client Configuration (Secrets Panel)
-Configure these two keys in the **Secrets panel in AI Studio** (never commit `.env`, and never put `SUPABASE_SERVICE_ROLE_KEY` in Android):
+Configure these two keys in the **Secrets panel in AI Studio** (never commit `.env`, and never embed `sb_secret_...` or legacy `service_role` keys in Android):
 - `SUPABASE_URL` — e.g. `https://<project-ref>.supabase.co`
-- `SUPABASE_ANON_KEY` — your project's public anon/publishable key
+- `SUPABASE_PUBLISHABLE_KEY` — your project's modern publishable key (`sb_publishable_...`)
 
-## 5. Admin Modules Included (13)
+Legacy `SUPABASE_ANON_KEY` configuration has been removed. `SupabaseConfig.isValidPublishableKey()` explicitly requires the `sb_publishable_` prefix (min length 24) and rejects `MY_` placeholders, `sb_secret_...`, and `service_role` values.
+
+> **Client Key Security Note:** Keys injected via `BuildConfig` are bundled into the APK and can be extracted by decompilation. Only `sb_publishable_...` belongs in the Android client; data access is strictly enforced by PostgreSQL Row Level Security (RLS) and server-side RBAC.
+
+## 5. Auth Redirects, PKCE Deep Links & Android App Links
+Amberly uses `FlowType.PKCE` with session persistence (`autoLoadFromStorage = true`) and automatic token refresh (`alwaysAutoRefresh = true`).
+
+Configure the following redirect URLs in **Supabase Dashboard → Authentication → URL Configuration → Redirect URLs** (and mirrored in `supabase/config.toml`):
+- `amberly://auth/reset-password`
+- `amberly://auth/verify`
+
+In `AndroidManifest.xml`, `MainActivity` uses `android:launchMode="singleTop"` and handles incoming deep links in both `onCreate()` and `onNewIntent()` via `supabaseClient.handleDeeplinks(intent)`.
+
+For production **HTTPS Android App Links** (recommended over custom URL schemes so other apps cannot intercept links):
+1. Host `https://<your-domain>/.well-known/assetlinks.json` referencing your release package name and SHA-256 signing certificate fingerprint.
+2. Add an `android:autoVerify="true"` HTTPS `<intent-filter>` for your verified domain path (e.g., `https://<your-domain>/auth/reset-password` and `/auth/verify`) and add those HTTPS URLs to Supabase Redirect URLs.
+
+## 6. Edge Function Environment Variables
+In Supabase Edge Function secrets (server-side only, never Android), `supabase/functions/admin-payout-simulator/index.ts` expects:
+- `SUPABASE_URL`
+- `SUPABASE_PUBLISHABLE_KEY`
+
+The function fails fast with HTTP `500` if required env vars are missing, and strictly keeps payouts simulated (`is_simulated = true`).
+
+## 7. Admin Modules Included (13)
 Overview, Users, Tasks & Offers, Surveys, Rewards Catalog, Wallet & Withdrawals (simulated only), Notifications & Campaigns, Support Tickets, Fraud & Reports, Analytics, Staff & Permissions, Platform Settings, and Audit Logs.
 
-## 6. Dependencies Added
-- `io.github.jan-tennert.supabase:bom:3.9.0` (`auth-kt`, `postgrest-kt`, `realtime-kt`, `storage-kt`) — latest stable 3.x series.
-- `io.ktor:ktor-client-core:3.6.3` & `io.ktor:ktor-client-okhttp:3.6.3` — WebSocket-capable HTTP engine required by Realtime.
+## 8. Dependencies
+- `io.github.jan-tennert.supabase:bom:3.9.0` (`auth-kt`, `postgrest-kt`, `realtime-kt`, `storage-kt`).
+- `io.ktor:ktor-client-core:3.6.3` & `io.ktor:ktor-client-okhttp:3.6.3`.
 - `org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0` + `kotlin.plugin.serialization` aligned to Kotlin `2.4.21`.
+
+## 9. Manual Staging Verification Checklist
+Before production release, verify these live flows against a **staging** Supabase project (cannot be executed without staging credentials and email delivery):
+- [ ] Apply migrations `20261229000100`–`20261229000400` and `seed.sql`.
+- [ ] Confirm email sign-up delivers a verification email and `amberly://auth/verify` completes verification.
+- [ ] Confirm duplicate email sign-up surfaces the duplicate account error cleanly.
+- [ ] Confirm invalid password / unconfirmed email / offline errors display clear messages without simulating success.
+- [ ] Confirm password reset email delivers a working link that opens `PasswordRecoveryDialog` via `amberly://auth/reset-password` and updates the password.
+- [ ] Confirm session persistence across cold app restarts and automatic token refresh.
+- [ ] Confirm `syncFromServer()` hydrates profile, wallet balance, ledger, task submissions, and notifications into Room.
+- [ ] Confirm `submitSupportTicket()` creates linked `support_tickets` and `support_messages` rows visible in the Admin Console.
+- [ ] Confirm RLS blocks regular users from reading/writing admin tables or self-granting roles.
+- [ ] Confirm `admin-payout-simulator` returns `401`/`403` for non-staff callers and records simulated payouts only.
+

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,18 +35,21 @@ import com.example.data.remote.AuthRepository
 import com.example.data.remote.SupabaseAdminRepository
 import com.example.data.remote.SupabaseAuthRepository
 import com.example.data.remote.SupabaseClientProvider
+import com.example.data.remote.SupabaseDeepLinks
 import com.example.data.remote.SyncingAmberlyRepository
 import com.example.domain.AuthSessionState
 import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.admin.AdminViewModel
 import com.example.ui.navigation.AdaptiveAppShell
 import com.example.ui.navigation.AppRoutes
+import io.github.jan.supabase.auth.handleDeeplinks
 import kotlinx.coroutines.launch
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.HelpSupportScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MyActivityScreen
 import com.example.ui.screens.NotificationsScreen
+import com.example.ui.screens.PasswordRecoveryDialog
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RewardsScreen
 import com.example.ui.screens.SettingsScreen
@@ -59,21 +63,28 @@ import com.example.ui.state.RewardsViewModel
 import com.example.ui.theme.AmberlyTheme
 
 class MainActivity : ComponentActivity() {
+    private var authRepositoryRef: SupabaseAuthRepository? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val supabaseClient = SupabaseClientProvider.getOrNull()
+        val authRepository = SupabaseAuthRepository(supabaseClient)
+        authRepositoryRef = authRepository
+        handleIncomingAuthIntent(intent, supabaseClient, authRepository)
+
         setContent {
             val context = LocalContext.current.applicationContext
-            val supabaseClient = remember { SupabaseClientProvider.getOrNull() }
-            val authRepository = remember(supabaseClient) { SupabaseAuthRepository(supabaseClient) }
+            val database = remember(context) { AmberlyDatabase.getInstance(context) }
             val adminRepository = remember(supabaseClient) { SupabaseAdminRepository(supabaseClient) }
-            val repository = remember(context, supabaseClient) {
+            val repository = remember(context, supabaseClient, database) {
                 SyncingAmberlyRepository(
                     local = LocalAmberlyRepository(
-                        database = AmberlyDatabase.getInstance(context),
+                        database = database,
                         settingsStore = DataStoreSettingsRepository(context),
                     ),
                     client = supabaseClient,
+                    database = database,
                 )
             }
             AmberlyApp(
@@ -81,6 +92,27 @@ class MainActivity : ComponentActivity() {
                 authRepository = authRepository,
                 adminRepository = adminRepository,
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val supabaseClient = SupabaseClientProvider.getOrNull()
+        authRepositoryRef?.let { handleIncomingAuthIntent(intent, supabaseClient, it) }
+    }
+
+    private fun handleIncomingAuthIntent(
+        intent: Intent?,
+        supabaseClient: io.github.jan.supabase.SupabaseClient?,
+        authRepository: SupabaseAuthRepository,
+    ) {
+        val data = intent?.data ?: return
+        val kind = SupabaseDeepLinks.classify(data.scheme, data.host, data.path)
+        if (kind == SupabaseDeepLinks.LinkKind.UNRECOGNIZED) return
+        if (supabaseClient != null) {
+            runCatching { supabaseClient.handleDeeplinks(intent) }
+            authRepository.onDeepLinkReceived(kind)
         }
     }
 }
@@ -106,6 +138,13 @@ fun AmberlyApp(
         state.snackbarMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             viewModel.clearSnackbar()
+        }
+    }
+
+    // Hydrate Room local cache whenever a real Supabase session becomes active.
+    LaunchedEffect(authState) {
+        if (authState is AuthSessionState.Authenticated && repository is SyncingAmberlyRepository) {
+            repository.syncFromServer()
         }
     }
 
@@ -288,9 +327,20 @@ fun AmberlyApp(
                 }
 
                 composable(AppRoutes.HELP_SUPPORT) {
+                    val isAuthed = authState is AuthSessionState.Authenticated
                     HelpSupportScreen(
                         onBack = { navController.popBackStack() },
                         onShowMessage = viewModel::showMessage,
+                        isCloudAuthenticated = isAuthed,
+                        onSubmitSupportTicket = if (repository is SyncingAmberlyRepository) {
+                            { subject, body ->
+                                scope.launch {
+                                    repository.submitSupportTicket(subject, body)
+                                        .onSuccess(viewModel::showMessage)
+                                        .onFailure { err -> viewModel.showMessage(err.message ?: "Ticket failed") }
+                                }
+                            }
+                        } else null,
                     )
                 }
 
@@ -324,6 +374,21 @@ fun AmberlyApp(
                 authRepository = authRepository,
                 onDismiss = { showAuthDialog = false },
                 onSuccessMessage = viewModel::showMessage,
+            )
+        }
+
+        val recovery = authState
+        if (recovery is AuthSessionState.PasswordRecovery && authRepository != null) {
+            PasswordRecoveryDialog(
+                email = recovery.email,
+                authRepository = authRepository,
+                onCompleted = { msg -> viewModel.showMessage(msg) },
+                onCancel = {
+                    scope.launch {
+                        authRepository.signOut()
+                        viewModel.showMessage("Password recovery cancelled")
+                    }
+                },
             )
         }
     }

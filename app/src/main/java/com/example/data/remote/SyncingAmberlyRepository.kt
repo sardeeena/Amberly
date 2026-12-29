@@ -2,13 +2,21 @@ package com.example.data.remote
 
 import com.example.data.AppNotification
 import com.example.data.AppSettings
+import com.example.data.NotificationCategory
 import com.example.data.PaymentMethod
 import com.example.data.RewardRedemptionRecord
 import com.example.data.RewardTask
+import com.example.data.TransactionStatus
+import com.example.data.TransactionType
 import com.example.data.WalletTransaction
+import com.example.data.local.AmberlyDatabase
 import com.example.data.local.AmberlyRepository
+import com.example.data.local.NotificationEntity
 import com.example.data.local.PersistedSurveyDraft
 import com.example.data.local.PersistedWalletData
+import com.example.data.local.TaskProgressEntity
+import com.example.data.local.TransactionEntity
+import com.example.data.local.WalletSnapshotEntity
 import com.example.data.local.WithdrawalExecutionResult
 import com.example.domain.FinancialCalculator
 import com.example.domain.LedgerOperationResult
@@ -17,25 +25,26 @@ import com.example.domain.WalletLedgerSnapshot
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
  * Dual-mode repository:
- * - Always keeps Room + DataStore as the local offline cache for immediate rendering.
- * - When Supabase is configured AND a user session is active, privileged ledger operations
- *   execute through atomic PostgreSQL SECURITY DEFINER RPCs (`complete_task_atomic`,
- *   `redeem_reward_atomic`, `request_withdrawal_atomic`).
+ * - Room + DataStore provide fast offline caching and seamless UI reactivity.
+ * - When Supabase is configured AND a user session is active, server reads (`syncFromServer`)
+ *   and atomic PostgreSQL RPC writes (`complete_task_atomic`, `redeem_reward_atomic`,
+ *   `request_withdrawal_atomic`) act as the source of truth.
  */
 class SyncingAmberlyRepository(
     private val local: AmberlyRepository,
     private val client: SupabaseClient?,
+    private val database: AmberlyDatabase? = null,
 ) : AmberlyRepository {
 
     override val walletFlow: Flow<PersistedWalletData> = local.walletFlow
@@ -48,6 +57,148 @@ class SyncingAmberlyRepository(
 
     private fun hasActiveSession(): Boolean =
         client != null && client.auth.currentUserOrNull() != null
+
+    /**
+     * Pulls the authenticated user's profile counters, wallet snapshot, ledger entries,
+     * task submissions, and notifications from Supabase into Room cache.
+     * Failures never wipe cached local data.
+     */
+    suspend fun syncFromServer(): Result<Unit> = runCatching {
+        val sb = client ?: return@runCatching
+        val uid = sb.auth.currentUserOrNull()?.id ?: return@runCatching
+        val db = database ?: return@runCatching
+
+        val profile = sb.postgrest.from("profiles")
+            .select { filter { eq("id", uid) } }
+            .decodeSingleOrNull<ProfileDto>()
+
+        val wallet = sb.postgrest.from("wallet_accounts")
+            .select { filter { eq("user_id", uid) } }
+            .decodeSingleOrNull<WalletAccountDto>()
+
+        if (wallet != null) {
+            db.walletDao().upsertSnapshot(
+                WalletSnapshotEntity(
+                    id = 1,
+                    availablePoints = wallet.availablePoints.toInt(),
+                    lifetimePoints = wallet.lifetimePoints.toInt(),
+                    pendingPoints = wallet.pendingPoints.toInt(),
+                    redeemedPoints = wallet.redeemedPoints.toInt(),
+                    availableCashCents = wallet.availableCashCents,
+                    pendingCashCents = wallet.pendingCashCents,
+                    lifetimeEarningsCents = wallet.lifetimeEarningsCents,
+                    totalFeesCents = wallet.totalFeesCents,
+                    completedWithdrawalsCents = wallet.completedWithdrawalsCents,
+                    pendingWithdrawalsCents = wallet.pendingWithdrawalsCents,
+                    failedWithdrawalsCents = wallet.failedWithdrawalsCents,
+                    completedTasksCount = profile?.completedTasksCount ?: 0,
+                    completedSurveysCount = profile?.completedSurveysCount ?: 0,
+                    streakDays = profile?.streakDays ?: 0,
+                    withdrawalSequence = wallet.withdrawalSequence,
+                ),
+            )
+        }
+
+        val ledger = sb.postgrest.from("wallet_ledger_entries")
+            .select {
+                filter { eq("user_id", uid) }
+                order("created_at", Order.DESCENDING)
+                limit(50)
+            }
+            .decodeList<LedgerEntryDto>()
+
+        val now = System.currentTimeMillis()
+        ledger.forEachIndexed { idx, entry ->
+            val safeType = TransactionType.entries.firstOrNull { it.name == entry.entryType }?.name ?: TransactionType.TASK.name
+            val safeStatus = TransactionStatus.entries.firstOrNull { it.name == entry.status }?.name ?: TransactionStatus.COMPLETED.name
+            db.transactionDao().insertIgnore(
+                TransactionEntity(
+                    id = entry.id,
+                    idempotencyKey = entry.idempotencyKey,
+                    title = entry.title,
+                    subtitle = entry.subtitle,
+                    dateLabel = entry.createdAt.take(10).ifBlank { "Synced" },
+                    amountCents = entry.amountCents,
+                    feeCents = entry.feeCents,
+                    pointsDelta = entry.pointsDelta.toInt(),
+                    type = safeType,
+                    status = safeStatus,
+                    createdAtMillis = now - idx,
+                ),
+            )
+        }
+
+        val submissions = sb.postgrest.from("task_submissions")
+            .select { filter { eq("user_id", uid) } }
+            .decodeList<TaskSubmissionDto>()
+
+        submissions.forEach { sub ->
+            db.taskProgressDao().upsert(
+                TaskProgressEntity(
+                    taskId = sub.taskId,
+                    lifecycleStatus = sub.status,
+                    progressPercent = sub.progressPercent,
+                    rewardCredited = sub.rewardCredited,
+                    updatedAtMillis = now,
+                ),
+            )
+        }
+
+        val remoteNotifications = sb.postgrest.from("notifications")
+            .select {
+                filter { eq("user_id", uid) }
+                order("created_at", Order.DESCENDING)
+                limit(40)
+            }
+            .decodeList<NotificationDto>()
+
+        if (remoteNotifications.isNotEmpty()) {
+            db.notificationDao().upsertAll(
+                remoteNotifications.mapIndexed { idx, n ->
+                    val safeCat = NotificationCategory.entries.firstOrNull { it.name == n.category }?.name
+                        ?: NotificationCategory.ACCOUNT.name
+                    NotificationEntity(
+                        id = n.id,
+                        category = safeCat,
+                        title = n.title,
+                        description = n.description,
+                        timestampLabel = n.createdAt.take(10).ifBlank { "Recent" },
+                        isUnread = n.isUnread,
+                        createdAtMillis = now - idx,
+                    )
+                },
+            )
+        }
+    }
+
+    /**
+     * Submits a real support ticket + initial message to Supabase when authenticated.
+     */
+    suspend fun submitSupportTicket(subject: String, message: String): Result<String> = runCatching {
+        val sb = client ?: error("Supabase is not configured.")
+        val uid = sb.auth.currentUserOrNull()?.id ?: error("Sign in to submit a support ticket.")
+        val inserted = sb.postgrest.from("support_tickets")
+            .insert(
+                SupportTicketDto(
+                    userId = uid,
+                    subject = subject.trim(),
+                    category = "GENERAL",
+                    priority = "NORMAL",
+                    status = "OPEN",
+                ),
+            ) { select() }
+            .decodeSingle<SupportTicketDto>()
+        val ticketId = inserted.id ?: error("Ticket creation returned no ID.")
+        sb.postgrest.from("support_messages").insert(
+            SupportMessageDto(
+                ticketId = ticketId,
+                senderId = uid,
+                isStaffReply = false,
+                body = message.trim(),
+            ),
+        )
+        "Support ticket created (#${ticketId.take(8)})."
+    }
 
     override suspend fun ensureSeeded() {
         local.ensureSeeded()
@@ -149,7 +300,6 @@ class SyncingAmberlyRepository(
             if (status == "DUPLICATE_IGNORED") {
                 return LedgerOperationResult.DuplicateIgnored("Duplicate withdrawal blocked by server.")
             }
-            // Mirror locally so cached wallet reflects pending state immediately.
             val localResult = local.submitWithdrawal(method, rawAmountInput, idempotencyKey, false)
             if (localResult is LedgerOperationResult.Success) {
                 val serverRef = body?.get("reference_code")?.jsonPrimitive?.contentOrNull

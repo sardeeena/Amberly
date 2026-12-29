@@ -102,7 +102,7 @@ class SupabaseAdminRepository(
         get() = client != null
 
     private fun requireClient(): SupabaseClient =
-        client ?: error("Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets.")
+        client ?: error("Supabase is not configured. Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in AI Studio Secrets.")
 
     override suspend fun getOverviewMetrics(): Result<AdminOverviewMetricsDto> = runCatching {
         requireClient().postgrest.rpc("admin_get_overview_metrics").decodeAs<AdminOverviewMetricsDto>()

@@ -56,6 +56,8 @@ import com.example.ui.theme.AmberlyThemeDefaults
 fun HelpSupportScreen(
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
+    isCloudAuthenticated: Boolean = false,
+    onSubmitSupportTicket: ((subject: String, message: String) -> Unit)? = null,
 ) {
     val ext = AmberlyThemeDefaults.colors
     val topics = listOf("All", "Payments", "Tasks & Surveys", "Account")
@@ -252,15 +254,19 @@ fun HelpSupportScreen(
                         )
 
                         PrimaryButton(
-                            text = "Send Message (Preview)",
+                            text = if (isCloudAuthenticated) "Submit Support Ticket" else "Send Message (Preview)",
                             onClick = {
                                 if (issueSubject.isBlank() || issueMessage.isBlank()) {
                                     onShowMessage("Please enter both a subject and message")
                                 } else {
+                                    if (isCloudAuthenticated && onSubmitSupportTicket != null) {
+                                        onSubmitSupportTicket(issueSubject.trim(), issueMessage.trim())
+                                    } else {
+                                        onShowMessage("Support request preview submitted")
+                                    }
                                     submittedTicket = true
                                     issueSubject = ""
                                     issueMessage = ""
-                                    onShowMessage("Support request preview submitted")
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),

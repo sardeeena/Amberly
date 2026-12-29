@@ -61,7 +61,7 @@ internal fun AdminOverviewModule(
                 AdminSectionCard {
                     Text("No metrics loaded yet", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Connect Supabase with SUPABASE_URL and SUPABASE_ANON_KEY to inspect live platform KPIs.",
+                        "Connect Supabase with SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to inspect live platform KPIs.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
