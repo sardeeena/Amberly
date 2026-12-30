@@ -36,8 +36,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.AccessContext
 import com.example.domain.StaffRole
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.StatusBadge
@@ -150,9 +152,26 @@ private fun SimpleBarChart(
 @Composable
 internal fun AdminStaffModule(
     state: AdminUiState,
+    access: AccessContext,
     viewModel: AdminViewModel,
 ) {
     val rolesByUser = remember(state.staffRoles) { state.staffRoles.groupBy { it.userId } }
+    var searchQuery by remember { mutableStateOf("") }
+    var pendingRoleChange by remember { mutableStateOf<Triple<com.example.data.remote.ProfileDto, StaffRole, Boolean>?>(null) }
+    val callerIsSuperAdmin = access.roles.contains(StaffRole.SUPER_ADMIN)
+    val assignableRoles = remember(callerIsSuperAdmin) {
+        buildList {
+            if (callerIsSuperAdmin) add(StaffRole.SUPER_ADMIN)
+            add(StaffRole.ADMIN)
+            add(StaffRole.FINANCE_MANAGER)
+            add(StaffRole.SUPPORT_MANAGER)
+            add(StaffRole.CONTENT_MANAGER)
+        }
+    }
+    val filteredUsers = remember(state.users, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        state.users.filter { q.isEmpty() || it.fullName.lowercase().contains(q) || it.email.lowercase().contains(q) }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -170,16 +189,25 @@ internal fun AdminStaffModule(
                 }
             }
         }
-        if (state.users.isEmpty()) {
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Search accounts by name or email") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (filteredUsers.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = Icons.Outlined.AdminPanelSettings,
-                    title = "No accounts loaded",
-                    message = "Sync with Supabase to manage staff role assignments.",
+                    title = if (state.users.isEmpty()) "No accounts loaded" else "No matching accounts",
+                    message = if (state.users.isEmpty()) "Sync with Supabase to manage staff role assignments." else "Adjust your search filter.",
                 )
             }
         }
-        items(state.users, key = { it.id }) { user ->
+        items(filteredUsers, key = { it.id }) { user ->
             val assigned = rolesByUser[user.id].orEmpty().map { it.roleCode }.toSet()
             AdminSectionCard {
                 Text(user.fullName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
@@ -198,15 +226,33 @@ internal fun AdminStaffModule(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf(StaffRole.ADMIN, StaffRole.FINANCE_MANAGER, StaffRole.SUPPORT_MANAGER).forEach { role ->
+                    assignableRoles.forEach { role ->
                         val has = role.code in assigned
-                        OutlinedButton(onClick = { viewModel.assignStaffRole(user.id, role.code, !has) }) {
+                        OutlinedButton(onClick = { pendingRoleChange = Triple(user, role, !has) }) {
                             Text(if (has) "− ${role.displayName}" else "+ ${role.displayName}")
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingRoleChange?.let { (user, role, grant) ->
+        ConfirmActionDialog(
+            title = if (grant) "Grant ${role.displayName}?" else "Revoke ${role.displayName}?",
+            body = if (grant) {
+                "Grants ${role.displayName} permissions to ${user.fullName} (${user.email}). Enforced server-side and logged in audit_logs."
+            } else {
+                "Revokes ${role.displayName} permissions from ${user.fullName} (${user.email})."
+            },
+            confirmLabel = if (grant) "Grant Role" else "Revoke Role",
+            destructive = !grant,
+            onConfirm = {
+                viewModel.assignStaffRole(user.id, role.code, grant)
+                pendingRoleChange = null
+            },
+            onDismiss = { pendingRoleChange = null },
+        )
     }
 }
 

@@ -840,6 +840,7 @@ fun ConfirmActionDialog(
     body: String,
     confirmLabel: String,
     dismissLabel: String = "Cancel",
+    destructive: Boolean = false,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -865,8 +866,8 @@ fun ConfirmActionDialog(
                 onClick = onConfirm,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    contentColor = if (destructive) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
                 ),
             ) {
                 Text(confirmLabel, style = MaterialTheme.typography.labelLarge)

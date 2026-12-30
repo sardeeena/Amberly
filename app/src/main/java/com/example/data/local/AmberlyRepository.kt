@@ -72,6 +72,7 @@ interface AmberlyRepository {
     suspend fun markNotificationRead(id: String)
     suspend fun markAllNotificationsRead()
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings)
+    suspend fun clearUserCache() {}
 }
 
 class LocalAmberlyRepository(
@@ -553,6 +554,17 @@ class LocalAmberlyRepository(
 
     override suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         settingsStore.updateSettings(transform)
+    }
+
+    override suspend fun clearUserCache() {
+        database.withTransaction {
+            walletDao.deleteAll()
+            txDao.deleteAll()
+            taskDao.deleteAll()
+            draftDao.deleteAll()
+            notificationDao.deleteAll()
+            redemptionDao.deleteAll()
+        }
     }
 
     private fun buildRewardTitle(points: Int, cashCents: Long): String = when {

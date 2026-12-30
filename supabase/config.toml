@@ -23,3 +23,9 @@ file_size_limit = "10MiB"
 
 [functions.admin-payout-simulator]
 verify_jwt = true
+
+[functions.payout-webhook]
+# External payout providers authenticate via HMAC signature verification inside the handler.
+# The handler fails closed with HTTP 503 while REAL_PAYMENTS_ENABLED is disabled.
+verify_jwt = false
+

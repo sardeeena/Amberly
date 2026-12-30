@@ -16,10 +16,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -29,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,9 +42,11 @@ import com.example.data.AppCurrency
 import com.example.data.AppSettings
 import com.example.domain.AuthSessionState
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SubScreenHeader
 import com.example.ui.state.RewardsUiState
 import com.example.ui.theme.AmberlyThemeDefaults
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -54,8 +59,11 @@ fun SettingsScreen(
     authState: AuthSessionState = AuthSessionState.UnconfiguredOffline,
     onOpenAuth: () -> Unit = {},
     onSignOut: () -> Unit = {},
+    onUpdateProfileName: (suspend (String) -> Result<String>)? = null,
+    onRequestAccountDeletion: (suspend (String) -> Result<String>)? = null,
 ) {
     val ext = AmberlyThemeDefaults.colors
+    val scope = rememberCoroutineScope()
     val settings = state.settings
     val isAuthenticated = authState is AuthSessionState.Authenticated
     val isCloudConfigured = authState !is AuthSessionState.UnconfiguredOffline
@@ -63,6 +71,8 @@ fun SettingsScreen(
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showTermsDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showEditNameDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -83,33 +93,51 @@ fun SettingsScreen(
                     SettingsNavRow(
                         title = "Full name",
                         value = state.user.name,
+                        testTag = "settings_edit_name_row",
                         onClick = {
-                            onShowMessage(
-                                if (isAuthenticated) "Profile details sync from your Amberly account"
-                                else "Sign in to manage your Amberly profile details",
-                            )
+                            if (isAuthenticated && onUpdateProfileName != null) {
+                                showEditNameDialog = true
+                            } else if (!isAuthenticated && isCloudConfigured) {
+                                onOpenAuth()
+                            } else {
+                                onShowMessage("Sign in to edit your Amberly account name")
+                            }
                         },
                     )
                     HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsNavRow(
                         title = "Email address",
-                        value = state.user.email,
+                        value = state.user.email.ifBlank { if (isCloudConfigured) "Not signed in" else "Offline" },
                         onClick = {
                             if (isAuthenticated) {
-                                onShowMessage("Verified email is tied to your Supabase sign-in")
+                                onShowMessage("Email is tied to your verified Supabase login")
                             } else {
                                 onOpenAuth()
                             }
                         },
                     )
+                    if (isAuthenticated) {
+                        HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        SettingsNavRow(
+                            title = "Account status",
+                            value = state.accountStatus,
+                            onClick = {
+                                if (state.isAccountRestricted) {
+                                    onShowMessage("Your account is ${state.accountStatus}. Open Help & Support for review.")
+                                } else {
+                                    onShowMessage("Account is active and in good standing.")
+                                }
+                            },
+                        )
+                    }
                 }
             }
 
             // Preferences
             item {
-                SettingsGroup(title = "Preferences") {
+                SettingsGroup(title = "Device preferences") {
                     SettingsNavRow(
-                        title = "Currency",
+                        title = "Display currency",
                         value = settings.currency.code,
                         onClick = { showCurrencyDialog = true },
                         testTag = "settings_currency_row",
@@ -122,8 +150,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsToggleRow(
-                        title = "Dark appearance preview",
-                        subtitle = "Default is Warm Light theme",
+                        title = "Dark appearance",
+                        subtitle = "Stored locally on this device",
                         checked = settings.darkMode,
                         onCheckedChange = { checked -> onUpdateSettings { it.copy(darkMode = checked) } },
                     )
@@ -132,10 +160,10 @@ fun SettingsScreen(
 
             // Notification Preferences
             item {
-                SettingsGroup(title = "Notification preferences") {
+                SettingsGroup(title = "Notification preferences (local)") {
                     SettingsToggleRow(
                         title = "New matched surveys",
-                        subtitle = "Alerts when quick surveys open",
+                        subtitle = "Alert preference saved on this device",
                         checked = settings.notifyNewSurveys,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(notifyNewSurveys = v) } },
                     )
@@ -168,7 +196,7 @@ fun SettingsScreen(
                 SettingsGroup(title = "Security & privacy") {
                     SettingsToggleRow(
                         title = "Biometric app lock",
-                        subtitle = "UI preference preview",
+                        subtitle = "Device preference (OS biometric prompt pending)",
                         checked = settings.biometricLock,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(biometricLock = v) } },
                     )
@@ -185,10 +213,40 @@ fun SettingsScreen(
                         value = "View",
                         onClick = { showTermsDialog = true },
                     )
+                    if (isAuthenticated && onRequestAccountDeletion != null) {
+                        HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        Surface(
+                            onClick = { showDeleteAccountDialog = true },
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_delete_account_row"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Request account deletion",
+                                    tint = ext.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "Request account deletion",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = ext.error,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            // Logout
+            // Sign out / Sign in
             item {
                 Surface(
                     onClick = {
@@ -211,7 +269,7 @@ fun SettingsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Logout,
                             contentDescription = null,
-                            tint = ext.error,
+                            tint = if (isAuthenticated) ext.error else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
@@ -223,6 +281,109 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showEditNameDialog && onUpdateProfileName != null) {
+        var nameInput by remember { mutableStateOf(state.user.name) }
+        var saving by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!saving) showEditNameDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Update full name", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it; error = null },
+                        label = { Text("Full name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_name_input"),
+                    )
+                    error?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = ext.error)
+                    }
+                }
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = if (saving) "Saving..." else "Save",
+                    enabled = !saving && nameInput.trim().length >= 2,
+                    testTag = "edit_name_save_button",
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            onUpdateProfileName(nameInput.trim())
+                                .onSuccess { updated ->
+                                    onShowMessage("Name updated to $updated")
+                                    showEditNameDialog = false
+                                }
+                                .onFailure { err ->
+                                    error = err.message ?: "Unable to update profile name."
+                                }
+                            saving = false
+                        }
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!saving) showEditNameDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showDeleteAccountDialog && onRequestAccountDeletion != null) {
+        var reason by remember { mutableStateOf("") }
+        var submitting by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!submitting) showDeleteAccountDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Request account deletion?", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Your account will be immediately restricted from earning or withdrawing while staff processes deletion. Append-only financial ledger records are retained for compliance.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it; error = null },
+                        label = { Text("Reason (optional)") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth().testTag("delete_account_reason_input"),
+                    )
+                    error?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = ext.error)
+                    }
+                }
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = if (submitting) "Submitting..." else "Confirm request",
+                    enabled = !submitting,
+                    testTag = "delete_account_confirm_button",
+                    onClick = {
+                        submitting = true
+                        scope.launch {
+                            onRequestAccountDeletion(reason)
+                                .onSuccess { msg ->
+                                    onShowMessage(msg)
+                                    showDeleteAccountDialog = false
+                                }
+                                .onFailure { err ->
+                                    error = err.message ?: "Failed to submit account deletion request."
+                                }
+                            submitting = false
+                        }
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!submitting) showDeleteAccountDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showCurrencyDialog) {
@@ -328,7 +489,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     text = if (isCloudConfigured) {
-                        "When signed in, Amberly syncs your account profile, wallet ledger, task submissions, and support tickets with Supabase. Local Room and DataStore caches remain on device for offline viewing. Real-money payouts are locked off in this build — all withdrawals are simulated ledger records only."
+                        "When signed in, Amberly syncs your account profile, wallet ledger, task submissions, and support tickets with Supabase. Local Room and DataStore caches are cleared on sign-out. External real-money payouts remain locked off pending provider approval."
                     } else {
                         "Amberly is currently running in offline cache mode with local sample data. No personal data is sent to external servers, and no real financial transactions occur."
                     },
@@ -345,7 +506,7 @@ fun SettingsScreen(
     if (showLogoutDialog) {
         ConfirmActionDialog(
             title = "Sign out of Amberly?",
-            body = "Your active Supabase session will be closed on this device. Cached items remain safe until you sign in again.",
+            body = "Your Supabase session and locally cached account records will be cleared from this device.",
             confirmLabel = "Sign out",
             onConfirm = {
                 showLogoutDialog = false

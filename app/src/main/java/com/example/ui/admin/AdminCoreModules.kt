@@ -46,6 +46,7 @@ import com.example.domain.AccessContext
 import com.example.domain.AdminModule
 import com.example.domain.AdminPermission
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.StatusBadge
@@ -154,6 +155,7 @@ internal fun AdminUsersModule(
     var selectedUser by remember { mutableStateOf<ProfileDto?>(null) }
     var statusReason by remember { mutableStateOf("") }
     var statusValidationError by remember { mutableStateOf<String?>(null) }
+    var pendingStatusChange by remember { mutableStateOf<Triple<ProfileDto, String, String>?>(null) }
     val filtered = state.users.filter {
         val q = state.userSearch.trim().lowercase()
         q.isEmpty() || it.email.lowercase().contains(q) || it.fullName.lowercase().contains(q)
@@ -250,8 +252,13 @@ internal fun AdminUsersModule(
                                 statusValidationError = "Enter an audit reason before changing status."
                                 return
                             }
-                            viewModel.updateUserStatus(target.id, nextStatus, statusReason.trim())
-                            selectedUser = null
+                            if (nextStatus == "ACTIVE") {
+                                viewModel.updateUserStatus(target.id, nextStatus, statusReason.trim())
+                                selectedUser = null
+                            } else {
+                                pendingStatusChange = Triple(target, nextStatus, statusReason.trim())
+                                selectedUser = null
+                            }
                         }
                         Button(onClick = { applyStatus("ACTIVE") }) { Text("Activate") }
                         OutlinedButton(onClick = { applyStatus("RESTRICTED") }) { Text("Restrict") }
@@ -260,6 +267,20 @@ internal fun AdminUsersModule(
                 }
             },
             confirmButton = { TextButton(onClick = { selectedUser = null }) { Text("Close") } },
+        )
+    }
+
+    pendingStatusChange?.let { (target, nextStatus, reason) ->
+        ConfirmActionDialog(
+            title = "Mark ${target.fullName} as $nextStatus?",
+            body = "Reason: $reason. Restricted and suspended accounts cannot claim tasks, redeem rewards, or request withdrawals.",
+            confirmLabel = "Confirm $nextStatus",
+            destructive = nextStatus == "SUSPENDED",
+            onConfirm = {
+                viewModel.updateUserStatus(target.id, nextStatus, reason)
+                pendingStatusChange = null
+            },
+            onDismiss = { pendingStatusChange = null },
         )
     }
 }
@@ -281,7 +302,18 @@ internal fun AdminTasksModule(
     var points by remember { mutableStateOf("150") }
     var cashCents by remember { mutableStateOf("0") }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf("ALL") }
+    var pendingSubReview by remember { mutableStateOf<Pair<com.example.data.remote.TaskSubmissionDto, Boolean>?>(null) }
     val ext = AmberlyThemeDefaults.colors
+    val filteredTasks = remember(state.tasks, searchQuery, statusFilter) {
+        val q = searchQuery.trim().lowercase()
+        state.tasks.filter { task ->
+            val matchesQ = q.isEmpty() || task.title.lowercase().contains(q) || task.partnerName.lowercase().contains(q)
+            val matchesStatus = statusFilter == "ALL" || task.status == statusFilter
+            matchesQ && matchesStatus
+        }
+    }
 
     fun openCreate() {
         editingTask = null
@@ -317,16 +349,32 @@ internal fun AdminTasksModule(
                 PrimaryButton(text = "Create Task / Offer", onClick = ::openCreate, modifier = Modifier.fillMaxWidth())
             }
         }
-        if (state.tasks.isEmpty()) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search tasks or partners") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ALL", "PUBLISHED", "DRAFT", "PAUSED").forEach { st ->
+                        FilterChip(selected = statusFilter == st, onClick = { statusFilter = st }, label = { Text(st) })
+                    }
+                }
+            }
+        }
+        if (filteredTasks.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = Icons.AutoMirrored.Outlined.Assignment,
-                    title = "No tasks yet",
-                    message = "Create a task or offer above to populate the catalog.",
+                    title = if (state.tasks.isEmpty()) "No tasks yet" else "No matching tasks",
+                    message = if (state.tasks.isEmpty()) "Create a task or offer above to populate the catalog." else "Adjust your search or status filter.",
                 )
             }
         }
-        items(state.tasks, key = { it.id }) { task ->
+        items(filteredTasks, key = { it.id }) { task ->
             AdminSectionCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -377,12 +425,34 @@ internal fun AdminTasksModule(
                 Text("Status: ${sub.status} · Credited: ${sub.rewardCredited}", style = MaterialTheme.typography.bodySmall)
                 if (access.hasPermission(AdminPermission.TASKS_MANAGE) && !sub.rewardCredited) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { viewModel.reviewSubmission(sub.id, true, "Verified by staff") }) { Text("Approve") }
-                        OutlinedButton(onClick = { viewModel.reviewSubmission(sub.id, false, "Proof incomplete") }) { Text("Reject") }
+                        Button(onClick = { pendingSubReview = sub to true }) { Text("Approve") }
+                        OutlinedButton(onClick = { pendingSubReview = sub to false }) { Text("Reject") }
                     }
                 }
             }
         }
+    }
+
+    pendingSubReview?.let { (sub, approve) ->
+        ConfirmActionDialog(
+            title = if (approve) "Approve & credit submission?" else "Reject submission?",
+            body = if (approve) {
+                "Credits the task reward to user ${sub.userId.take(8)}… and records an immutable ledger entry."
+            } else {
+                "Declines task submission for user ${sub.userId.take(8)}… without crediting points or cash."
+            },
+            confirmLabel = if (approve) "Approve & Credit" else "Reject",
+            destructive = !approve,
+            onConfirm = {
+                viewModel.reviewSubmission(
+                    sub.id,
+                    approve,
+                    if (approve) "Verified by staff" else "Proof incomplete",
+                )
+                pendingSubReview = null
+            },
+            onDismiss = { pendingSubReview = null },
+        )
     }
 
     if (showDialog) {
@@ -471,6 +541,17 @@ internal fun AdminSurveysModule(
     var validationError by remember { mutableStateOf<String?>(null) }
     var newQuestionPrompt by remember { mutableStateOf("") }
     var newQuestionType by remember { mutableStateOf("SHORT_TEXT") }
+    var surveySearch by remember { mutableStateOf("") }
+    var surveyStatusFilter by remember { mutableStateOf("ALL") }
+    var pendingRespReview by remember { mutableStateOf<Pair<com.example.data.remote.SurveyResponseDto, Boolean>?>(null) }
+    val filteredSurveys = remember(state.surveys, surveySearch, surveyStatusFilter) {
+        val q = surveySearch.trim().lowercase()
+        state.surveys.filter { s ->
+            val matchesQ = q.isEmpty() || s.title.lowercase().contains(q)
+            val matchesStatus = surveyStatusFilter == "ALL" || s.status == surveyStatusFilter
+            matchesQ && matchesStatus
+        }
+    }
 
     fun openCreate() {
         editingSurvey = null
@@ -498,16 +579,32 @@ internal fun AdminSurveysModule(
                 PrimaryButton(text = "Create Survey", onClick = ::openCreate, modifier = Modifier.fillMaxWidth())
             }
         }
-        if (state.surveys.isEmpty()) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = surveySearch,
+                    onValueChange = { surveySearch = it },
+                    label = { Text("Search surveys") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ALL", "PUBLISHED", "DRAFT", "PAUSED").forEach { st ->
+                        FilterChip(selected = surveyStatusFilter == st, onClick = { surveyStatusFilter = st }, label = { Text(st) })
+                    }
+                }
+            }
+        }
+        if (filteredSurveys.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = Icons.Outlined.Poll,
-                    title = "No surveys yet",
-                    message = "Create a survey above and add questions to start collecting responses.",
+                    title = if (state.surveys.isEmpty()) "No surveys yet" else "No matching surveys",
+                    message = if (state.surveys.isEmpty()) "Create a survey above and add questions to start collecting responses." else "Adjust your search or status filter.",
                 )
             }
         }
-        items(state.surveys, key = { it.id }) { survey ->
+        items(filteredSurveys, key = { it.id }) { survey ->
             AdminSectionCard(modifier = Modifier.animateContentSize()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -593,12 +690,30 @@ internal fun AdminSurveysModule(
                 Text("Status: ${resp.status} · Credited: ${resp.rewardCredited}", style = MaterialTheme.typography.bodySmall)
                 if (access.hasPermission(AdminPermission.SURVEYS_MANAGE) && !resp.rewardCredited) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { viewModel.reviewSurveyResponse(resp.id, true, "Approved") }) { Text("Approve Reward") }
-                        OutlinedButton(onClick = { viewModel.reviewSurveyResponse(resp.id, false, "Low quality") }) { Text("Reject") }
+                        Button(onClick = { pendingRespReview = resp to true }) { Text("Approve Reward") }
+                        OutlinedButton(onClick = { pendingRespReview = resp to false }) { Text("Reject") }
                     }
                 }
             }
         }
+    }
+
+    pendingRespReview?.let { (resp, approve) ->
+        ConfirmActionDialog(
+            title = if (approve) "Approve survey reward?" else "Reject survey response?",
+            body = if (approve) {
+                "Credits the survey reward to user ${resp.userId.take(8)}… and sends a notification."
+            } else {
+                "Declines the survey response for user ${resp.userId.take(8)}… without crediting rewards."
+            },
+            confirmLabel = if (approve) "Approve Reward" else "Reject",
+            destructive = !approve,
+            onConfirm = {
+                viewModel.reviewSurveyResponse(resp.id, approve, if (approve) "Approved" else "Low quality")
+                pendingRespReview = null
+            },
+            onDismiss = { pendingRespReview = null },
+        )
     }
 
     if (showDialog) {
@@ -660,6 +775,20 @@ internal fun AdminRewardsModule(
     var requiredPoints by remember { mutableStateOf("500") }
     var valueCents by remember { mutableStateOf("500") }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var rewardSearch by remember { mutableStateOf("") }
+    var availabilityFilter by remember { mutableStateOf("ALL") }
+    val filteredRewards = remember(state.rewards, rewardSearch, availabilityFilter) {
+        val q = rewardSearch.trim().lowercase()
+        state.rewards.filter { r ->
+            val matchesQ = q.isEmpty() || r.title.lowercase().contains(q) || r.provider.lowercase().contains(q)
+            val matchesAvail = when (availabilityFilter) {
+                "ACTIVE" -> r.isAvailable
+                "HIDDEN" -> !r.isAvailable
+                else -> true
+            }
+            matchesQ && matchesAvail
+        }
+    }
 
     fun openCreate() {
         editingReward = null
@@ -691,16 +820,32 @@ internal fun AdminRewardsModule(
                 PrimaryButton(text = "Add Catalog Reward", onClick = ::openCreate, modifier = Modifier.fillMaxWidth())
             }
         }
-        if (state.rewards.isEmpty()) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = rewardSearch,
+                    onValueChange = { rewardSearch = it },
+                    label = { Text("Search rewards or providers") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ALL", "ACTIVE", "HIDDEN").forEach { st ->
+                        FilterChip(selected = availabilityFilter == st, onClick = { availabilityFilter = st }, label = { Text(st) })
+                    }
+                }
+            }
+        }
+        if (filteredRewards.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = Icons.Outlined.CardGiftcard,
-                    title = "No catalog rewards",
-                    message = "Add a reward item above so members can redeem earned points.",
+                    title = if (state.rewards.isEmpty()) "No catalog rewards" else "No matching rewards",
+                    message = if (state.rewards.isEmpty()) "Add a reward item above so members can redeem earned points." else "Adjust your search or availability filter.",
                 )
             }
         }
-        items(state.rewards, key = { it.id }) { reward ->
+        items(filteredRewards, key = { it.id }) { reward ->
             AdminSectionCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(modifier = Modifier.weight(1f)) {

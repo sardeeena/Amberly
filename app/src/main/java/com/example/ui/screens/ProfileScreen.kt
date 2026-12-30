@@ -541,9 +541,9 @@ fun AboutScreen(
             }
             PrototypeBanner(
                 text = if (isCloudMode) {
-                    "Supabase connected · Real-money payouts remain locked off (simulated ledger only)."
+                    "Supabase connected · External payouts remain locked off pending payment provider activation."
                 } else {
-                    "Offline cache mode · Real-money payouts remain locked off."
+                    "Offline cache mode · External payouts remain locked off."
                 },
             )
         }

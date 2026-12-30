@@ -38,7 +38,10 @@ import com.example.data.CurrencyFormatter
 import com.example.data.remote.NotificationCampaignDto
 import com.example.domain.AccessContext
 import com.example.domain.AdminPermission
+import androidx.compose.material3.FilterChip
+import com.example.data.remote.WithdrawalRequestDto
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.StatusBadge
@@ -58,6 +61,8 @@ internal fun AdminWalletModule(
     var cashDeltaCents by remember { mutableStateOf("0") }
     var adjustReason by remember { mutableStateOf("") }
     var adjustError by remember { mutableStateOf<String?>(null) }
+    var pendingWithdrawalReview by remember { mutableStateOf<Pair<WithdrawalRequestDto, Boolean>?>(null) }
+    var pendingLedgerAdjust by remember { mutableStateOf<Triple<String, Pair<Long, Long>, String>?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -111,10 +116,10 @@ internal fun AdminWalletModule(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(onClick = { viewModel.reviewWithdrawal(req.id, true, "Simulated approval") }) {
-                            Text("Approve (Simulated)")
+                        Button(onClick = { pendingWithdrawalReview = req to true }) {
+                            Text("Approve (Internal Ledger)")
                         }
-                        OutlinedButton(onClick = { viewModel.reviewWithdrawal(req.id, false, "Rejected — refunded to ledger") }) {
+                        OutlinedButton(onClick = { pendingWithdrawalReview = req to false }) {
                             Text("Reject & Refund")
                         }
                     }
@@ -150,6 +155,18 @@ internal fun AdminWalletModule(
             title = { Text("Audited Ledger Adjustment") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.users.isNotEmpty()) {
+                        Text("Quick pick user", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.users.take(6).forEach { user ->
+                                FilterChip(
+                                    selected = targetUserId == user.id,
+                                    onClick = { targetUserId = user.id; adjustError = null },
+                                    label = { Text(user.fullName.substringBefore(" ").ifBlank { user.email.take(10) }) },
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(targetUserId, { targetUserId = it; adjustError = null }, label = { Text("User UUID (required)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(pointsDelta, { pointsDelta = it; adjustError = null }, label = { Text("Points delta (+/-)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(cashDeltaCents, { cashDeltaCents = it; adjustError = null }, label = { Text("Cash delta cents (+/-)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -171,22 +188,53 @@ internal fun AdminWalletModule(
                         pts == 0L && cents == 0L -> adjustError = "At least one delta must be non-zero."
                         reason.isEmpty() -> adjustError = "An audit reason is required."
                         else -> {
-                            viewModel.adjustLedger(
-                                userId = uid,
-                                pointsDelta = pts,
-                                cashDeltaCents = cents,
-                                reason = reason,
-                            )
-                            targetUserId = ""
-                            pointsDelta = "0"
-                            cashDeltaCents = "0"
-                            adjustReason = ""
+                            pendingLedgerAdjust = Triple(uid, pts to cents, reason)
                             showAdjust = false
                         }
                     }
-                }) { Text("Post Entry") }
+                }) { Text("Review & Post") }
             },
             dismissButton = { TextButton(onClick = { showAdjust = false }) { Text("Cancel") } },
+        )
+    }
+
+    pendingWithdrawalReview?.let { (req, approve) ->
+        ConfirmActionDialog(
+            title = if (approve) "Approve ${req.referenceCode}?" else "Reject & refund ${req.referenceCode}?",
+            body = if (approve) {
+                "Marks ${CurrencyFormatter.formatCents(req.amountCents, AppCurrency.USD)} as approved in the internal ledger. External payout rails remain locked off."
+            } else {
+                "Rejects the request and refunds ${CurrencyFormatter.formatCents(req.amountCents + req.feeCents, AppCurrency.USD)} back to the member's available cash balance."
+            },
+            confirmLabel = if (approve) "Approve" else "Reject & Refund",
+            destructive = !approve,
+            onConfirm = {
+                viewModel.reviewWithdrawal(
+                    req.id,
+                    approve,
+                    if (approve) "Approved in internal ledger (external payout inactive)" else "Rejected — refunded to ledger",
+                )
+                pendingWithdrawalReview = null
+            },
+            onDismiss = { pendingWithdrawalReview = null },
+        )
+    }
+
+    pendingLedgerAdjust?.let { (uid, deltas, reason) ->
+        val (pts, cents) = deltas
+        ConfirmActionDialog(
+            title = "Post audited ledger adjustment?",
+            body = "User ${uid.take(8)}… · Points: $pts · Cash: ${CurrencyFormatter.formatCents(cents, AppCurrency.USD, showSign = true)} · Reason: $reason. Ledger rows are append-only.",
+            confirmLabel = "Post Adjustment",
+            onConfirm = {
+                viewModel.adjustLedger(userId = uid, pointsDelta = pts, cashDeltaCents = cents, reason = reason)
+                targetUserId = ""
+                pointsDelta = "0"
+                cashDeltaCents = "0"
+                adjustReason = ""
+                pendingLedgerAdjust = null
+            },
+            onDismiss = { pendingLedgerAdjust = null },
         )
     }
 }
@@ -201,6 +249,7 @@ internal fun AdminCampaignsModule(
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var formError by remember { mutableStateOf<String?>(null) }
+    var pendingBroadcast by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -232,12 +281,7 @@ internal fun AdminCampaignsModule(
                             if (title.isBlank() || body.isBlank()) {
                                 formError = "Enter both a headline and message body."
                             } else {
-                                viewModel.createCampaign(
-                                    NotificationCampaignDto(title = title.trim(), body = body.trim()),
-                                    sendNow = true,
-                                )
-                                title = ""
-                                body = ""
+                                pendingBroadcast = title.trim() to body.trim()
                             }
                         }) { Text("Broadcast Now") }
                         OutlinedButton(onClick = {
@@ -278,6 +322,21 @@ internal fun AdminCampaignsModule(
             }
         }
     }
+
+    pendingBroadcast?.let { (t, b) ->
+        ConfirmActionDialog(
+            title = "Broadcast announcement now?",
+            body = "Sends \"$t\" to all active member inboxes immediately. External push delivery requires FCM configuration.",
+            confirmLabel = "Broadcast Now",
+            onConfirm = {
+                viewModel.createCampaign(NotificationCampaignDto(title = t, body = b), sendNow = true)
+                title = ""
+                body = ""
+                pendingBroadcast = null
+            },
+            onDismiss = { pendingBroadcast = null },
+        )
+    }
 }
 
 // --- 8. SUPPORT TICKETS ---
@@ -289,23 +348,35 @@ internal fun AdminSupportModule(
     viewModel: AdminViewModel,
 ) {
     var replyDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var statusFilter by remember { mutableStateOf("ALL") }
+    var pendingStatusUpdate by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val filteredTickets = remember(state.tickets, statusFilter) {
+        state.tickets.filter { statusFilter == "ALL" || it.status == statusFilter }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state.tickets.isEmpty()) {
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("ALL", "OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED").forEach { st ->
+                    FilterChip(selected = statusFilter == st, onClick = { statusFilter = st }, label = { Text(st) })
+                }
+            }
+        }
+        if (filteredTickets.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = Icons.Outlined.SupportAgent,
-                    title = "No support tickets",
-                    message = "When users submit support requests, threads will appear here for staff triage.",
+                    title = if (state.tickets.isEmpty()) "No support tickets" else "No matching tickets",
+                    message = if (state.tickets.isEmpty()) "When users submit support requests, threads will appear here for staff triage." else "Adjust the status filter to view other tickets.",
                 )
             }
         }
         itemsIndexed(
-            items = state.tickets,
+            items = filteredTickets,
             key = { index, ticket -> ticket.id ?: "ticket_${index}_${ticket.createdAt}" },
         ) { _, ticket ->
             val ticketId = ticket.id ?: return@itemsIndexed
@@ -324,10 +395,11 @@ internal fun AdminSupportModule(
                 ) {
                     OutlinedButton(onClick = { viewModel.openTicket(ticketId) }) { Text("Thread") }
                     if (access.hasPermission(AdminPermission.SUPPORT_MANAGE)) {
-                        if (ticket.status == "RESOLVED") {
+                        if (ticket.status == "RESOLVED" || ticket.status == "CLOSED") {
                             OutlinedButton(onClick = { viewModel.updateTicketStatus(ticketId, "OPEN") }) { Text("Reopen") }
                         } else {
-                            OutlinedButton(onClick = { viewModel.updateTicketStatus(ticketId, "RESOLVED") }) { Text("Resolve") }
+                            OutlinedButton(onClick = { pendingStatusUpdate = ticketId to "RESOLVED" }) { Text("Resolve") }
+                            OutlinedButton(onClick = { pendingStatusUpdate = ticketId to "CLOSED" }) { Text("Close") }
                         }
                     }
                 }
@@ -363,6 +435,20 @@ internal fun AdminSupportModule(
             }
         }
     }
+
+    pendingStatusUpdate?.let { (ticketId, nextStatus) ->
+        ConfirmActionDialog(
+            title = "Mark ticket $nextStatus?",
+            body = "Updates the ticket status and writes an immutable audit entry.",
+            confirmLabel = "Mark $nextStatus",
+            destructive = nextStatus == "CLOSED",
+            onConfirm = {
+                viewModel.updateTicketStatus(ticketId, nextStatus)
+                pendingStatusUpdate = null
+            },
+            onDismiss = { pendingStatusUpdate = null },
+        )
+    }
 }
 
 // --- 9. FRAUD & REPORTS ---
@@ -373,21 +459,34 @@ internal fun AdminFraudModule(
     access: AccessContext,
     viewModel: AdminViewModel,
 ) {
+    var statusFilter by remember { mutableStateOf("ALL") }
+    var pendingFraudAction by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    val filteredReports = remember(state.fraudReports, statusFilter) {
+        state.fraudReports.filter { statusFilter == "ALL" || it.status == statusFilter }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state.fraudReports.isEmpty()) {
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("ALL", "OPEN", "INVESTIGATING", "RESOLVED", "DISMISSED").forEach { st ->
+                    FilterChip(selected = statusFilter == st, onClick = { statusFilter = st }, label = { Text(st) })
+                }
+            }
+        }
+        if (filteredReports.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = Icons.Outlined.ReportProblem,
-                    title = "No fraud reports",
-                    message = "Automated risk alerts and flagged activity reports will appear here.",
+                    title = if (state.fraudReports.isEmpty()) "No fraud reports" else "No matching reports",
+                    message = if (state.fraudReports.isEmpty()) "Automated risk alerts and flagged activity reports will appear here." else "Adjust the status filter to inspect other reports.",
                 )
             }
         }
-        items(state.fraudReports, key = { it.id }) { report ->
+        items(filteredReports, key = { it.id }) { report ->
             AdminSectionCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(report.reportType, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
@@ -404,11 +503,25 @@ internal fun AdminFraudModule(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(onClick = { viewModel.updateFraudReport(report.id, "INVESTIGATING", "Under review") }) { Text("Investigate") }
-                        Button(onClick = { viewModel.updateFraudReport(report.id, "RESOLVED", "Closed after review") }) { Text("Resolve") }
-                        OutlinedButton(onClick = { viewModel.updateFraudReport(report.id, "DISMISSED", "No risk detected") }) { Text("Dismiss") }
+                        Button(onClick = { pendingFraudAction = Triple(report.id, "RESOLVED", "Closed after review") }) { Text("Resolve") }
+                        OutlinedButton(onClick = { pendingFraudAction = Triple(report.id, "DISMISSED", "No risk detected") }) { Text("Dismiss") }
                     }
                 }
             }
         }
+    }
+
+    pendingFraudAction?.let { (id, status, note) ->
+        ConfirmActionDialog(
+            title = "Mark fraud report $status?",
+            body = "Resolution note: $note. This action is recorded in the audit log.",
+            confirmLabel = "Confirm $status",
+            destructive = status == "DISMISSED",
+            onConfirm = {
+                viewModel.updateFraudReport(id, status, note)
+                pendingFraudAction = null
+            },
+            onDismiss = { pendingFraudAction = null },
+        )
     }
 }

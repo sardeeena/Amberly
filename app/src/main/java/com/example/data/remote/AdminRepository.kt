@@ -354,23 +354,26 @@ class SupabaseAdminRepository(
     }
 
     override suspend fun replyToTicket(ticketId: String, body: String): Result<Unit> = runCatching {
-        val sb = requireClient()
-        val uid = sb.auth.currentUserOrNull()?.id ?: error("Not authenticated")
-        sb.postgrest.from("support_messages").insert(
-            buildJsonObject {
-                put("ticket_id", ticketId)
-                put("sender_id", uid)
-                put("is_staff_reply", true)
-                put("body", body.trim())
+        val cleanBody = body.trim()
+        require(cleanBody.isNotEmpty()) { "Reply cannot be empty." }
+        requireClient().postgrest.rpc(
+            function = "admin_reply_support_ticket",
+            parameters = buildJsonObject {
+                put("p_ticket_id", ticketId)
+                put("p_body", cleanBody)
             },
         )
         Unit
     }
 
     override suspend fun updateTicketStatus(ticketId: String, status: String): Result<Unit> = runCatching {
-        requireClient().postgrest.from("support_tickets").update(
-            buildJsonObject { put("status", status) },
-        ) { filter { eq("id", ticketId) } }
+        requireClient().postgrest.rpc(
+            function = "admin_update_ticket_status",
+            parameters = buildJsonObject {
+                put("p_ticket_id", ticketId)
+                put("p_status", status.trim().uppercase())
+            },
+        )
         Unit
     }
 
@@ -382,12 +385,14 @@ class SupabaseAdminRepository(
 
     override suspend fun updateFraudReport(reportId: String, status: String, note: String): Result<Unit> =
         runCatching {
-            requireClient().postgrest.from("fraud_reports").update(
-                buildJsonObject {
-                    put("status", status)
-                    put("resolution_note", note.trim())
+            requireClient().postgrest.rpc(
+                function = "admin_update_fraud_report",
+                parameters = buildJsonObject {
+                    put("p_report_id", reportId)
+                    put("p_status", status.trim().uppercase())
+                    put("p_resolution_note", note.trim())
                 },
-            ) { filter { eq("id", reportId) } }
+            )
             Unit
         }
 
@@ -418,10 +423,17 @@ class SupabaseAdminRepository(
 
     override suspend fun updatePlatformSettings(settings: PlatformSettingsDto): Result<Unit> = runCatching {
         // Hard-lock real payments disabled in client layer as well as PostgreSQL CHECK constraint.
-        val safeSettings = settings.copy(id = 1, realPaymentsEnabled = false)
-        requireClient().postgrest.from("platform_settings").update(safeSettings) {
-            filter { eq("id", 1) }
-        }
+        requireClient().postgrest.rpc(
+            function = "admin_update_platform_settings",
+            parameters = buildJsonObject {
+                put("p_points_per_usd", settings.pointsPerUsd)
+                put("p_min_withdrawal_cents", settings.minWithdrawalCents)
+                put("p_max_withdrawal_cents", settings.maxWithdrawalCents)
+                put("p_bank_fee_threshold_cents", settings.bankFeeThresholdCents)
+                put("p_bank_under_threshold_fee_cents", settings.bankUnderThresholdFeeCents)
+                put("p_maintenance_mode", settings.maintenanceMode)
+            },
+        )
         Unit
     }
 

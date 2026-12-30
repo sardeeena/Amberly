@@ -16,6 +16,9 @@ interface WalletDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSnapshot(snapshot: WalletSnapshotEntity)
+
+    @Query("DELETE FROM wallet_snapshot")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -55,6 +58,9 @@ interface TransactionDao {
 
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM transactions")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -70,6 +76,9 @@ interface TaskProgressDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(progress: TaskProgressEntity)
+
+    @Query("DELETE FROM task_progress")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -85,6 +94,9 @@ interface SurveyDraftDao {
 
     @Query("DELETE FROM survey_drafts WHERE taskId = :taskId")
     suspend fun deleteDraft(taskId: String)
+
+    @Query("DELETE FROM survey_drafts")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -106,6 +118,9 @@ interface NotificationDao {
 
     @Query("UPDATE notifications SET isUnread = 0")
     suspend fun markAllRead()
+
+    @Query("DELETE FROM notifications")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -127,4 +142,7 @@ interface RedemptionDao {
 
     @Query("DELETE FROM redemptions WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM redemptions")
+    suspend fun deleteAll()
 }

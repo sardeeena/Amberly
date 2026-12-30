@@ -84,7 +84,7 @@ fun WithdrawScreen(
     ) {
         SubScreenHeader(
             title = "Withdraw Funds",
-            subtitle = "Simulated payout preview · No real transfer",
+            subtitle = if (isCloudMode) "Real payouts locked off · Ledger request review" else "Offline preview · No real transfer",
             onBack = {
                 if (!state.isWithdrawalInFlight) {
                     onResetState()
@@ -123,7 +123,7 @@ fun WithdrawScreen(
                             )
                             Text(
                                 text = if (isCloudMode) {
-                                    "Recording simulated withdrawal in your Amberly ledger. No real payment is processed."
+                                    "Recording withdrawal request in your Amberly ledger. External payouts remain locked off."
                                 } else {
                                     "Updating local Room ledger safely. No real payment is processed."
                                 },
@@ -168,7 +168,11 @@ fun WithdrawScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Simulated request for ${CurrencyFormatter.formatCents(wdState.amountCents, currency)} via ${wdState.methodName} (fee ${CurrencyFormatter.formatCents(wdState.feeCents, currency)}) is logged as Pending in your wallet. No real funds were moved.",
+                            text = if (isCloudMode) {
+                                "Your request for ${CurrencyFormatter.formatCents(wdState.amountCents, currency)} via ${wdState.methodName} (fee ${CurrencyFormatter.formatCents(wdState.feeCents, currency)}) is saved as Pending in your Amberly ledger. External payouts are not yet activated."
+                            } else {
+                                "Simulated request for ${CurrencyFormatter.formatCents(wdState.amountCents, currency)} via ${wdState.methodName} (fee ${CurrencyFormatter.formatCents(wdState.feeCents, currency)}) is logged as Pending in your local wallet. No real funds were moved."
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -260,8 +264,27 @@ fun WithdrawScreen(
                     ) {
                         item {
                             PrototypeBanner(
-                                text = "Visual prototype only · No real money transfers or external payment processing occur.",
+                                text = if (isCloudMode) {
+                                    "External payment provider transfers remain locked off pending approval. Withdrawal requests are safely tracked in your Supabase ledger for staff review."
+                                } else {
+                                    "Offline cache mode · No real money transfers or external payment processing occur."
+                                },
                             )
+                        }
+                        if (isCloudMode && state.isAccountRestricted) {
+                            item {
+                                InlineStateBanner(
+                                    message = "Withdrawals are paused because your account status is ${state.accountStatus}. Contact Support for assistance.",
+                                    isError = true,
+                                )
+                            }
+                        } else if (isCloudMode && state.platformSettings.maintenanceMode) {
+                            item {
+                                InlineStateBanner(
+                                    message = "Platform maintenance is active. New withdrawal requests are temporarily paused.",
+                                    isError = false,
+                                )
+                            }
                         }
 
                         // Available cash card
@@ -466,20 +489,23 @@ fun WithdrawScreen(
                                 PrimaryButton(
                                     text = "Review Withdrawal Request",
                                     onClick = onReviewWithdrawal,
-                                    enabled = !state.isWithdrawalInFlight,
+                                    enabled = !state.isWithdrawalInFlight &&
+                                        !(isCloudMode && (state.isAccountRestricted || state.platformSettings.maintenanceMode)),
                                     modifier = Modifier.fillMaxWidth(),
                                     testTag = "review_withdrawal_button",
                                 )
-                                TextButton(
-                                    onClick = { onConfirmWithdrawal(true) },
-                                    enabled = !state.isWithdrawalInFlight,
-                                    modifier = Modifier.testTag("simulate_failure_button"),
-                                ) {
-                                    Text(
-                                        text = "Preview failed state (no debit)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                if (!isCloudMode) {
+                                    TextButton(
+                                        onClick = { onConfirmWithdrawal(true) },
+                                        enabled = !state.isWithdrawalInFlight,
+                                        modifier = Modifier.testTag("simulate_failure_button"),
+                                    ) {
+                                        Text(
+                                            text = "Preview failed state (no debit)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -492,7 +518,7 @@ fun WithdrawScreen(
     val confirmState = state.withdrawalState
     if (confirmState is WithdrawalState.Confirming) {
         ConfirmActionDialog(
-            title = "Confirm simulated request?",
+            title = if (isCloudMode) "Confirm withdrawal request?" else "Confirm local request?",
             body = if (isCloudMode) {
                 "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in your Amberly ledger — real payouts remain disabled."
             } else {

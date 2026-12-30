@@ -366,7 +366,7 @@ fun AdminDashboardScreen(
                             AdminModule.SUPPORT -> AdminSupportModule(state, access, viewModel)
                             AdminModule.FRAUD -> AdminFraudModule(state, access, viewModel)
                             AdminModule.ANALYTICS -> AdminAnalyticsModule(state, viewModel)
-                            AdminModule.STAFF -> AdminStaffModule(state, viewModel)
+                            AdminModule.STAFF -> AdminStaffModule(state, access, viewModel)
                             AdminModule.SETTINGS -> AdminPlatformSettingsModule(state, viewModel)
                             AdminModule.AUDIT -> AdminAuditLogsModule(state, viewModel)
                         }
@@ -413,5 +413,5 @@ internal fun AdminSectionCard(
 
 @Composable
 internal fun AdminSimulatedNotice() {
-    PrototypeBanner(text = "Real payments are locked off · Withdrawal reviews update internal simulated ledger records only.")
+    PrototypeBanner(text = "Live Supabase Admin Console · External payouts locked off pending payment provider activation.")
 }

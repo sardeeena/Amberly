@@ -318,7 +318,7 @@ class AdminViewModel(
 
     fun reviewWithdrawal(requestId: String, approve: Boolean, note: String) = runAction(
         permission = AdminPermission.WITHDRAWALS_REVIEW,
-        successMsg = if (approve) "Simulated withdrawal approved (no real transfer)." else "Withdrawal rejected & balance refunded.",
+        successMsg = if (approve) "Withdrawal approved in internal ledger (external payout inactive)." else "Withdrawal rejected & balance refunded.",
         afterReload = AdminModule.WALLET,
     ) { adminRepository.reviewWithdrawal(requestId, approve, note) }
 

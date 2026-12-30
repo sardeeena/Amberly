@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material3.HorizontalDivider
@@ -33,13 +34,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,13 +48,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.AppCatalogDefaults
 import com.example.data.BrandConfig
 import com.example.data.FaqItem
-import com.example.data.MockRepository
+import com.example.data.remote.SupportMessageDto
+import com.example.data.remote.SupportTicketDto
+import com.example.ui.components.BadgeTone
 import com.example.ui.components.CategoryChipRow
 import com.example.ui.components.PrimaryButton
+import com.example.ui.components.StatusBadge
 import com.example.ui.components.SubScreenHeader
 import com.example.ui.theme.AmberlyThemeDefaults
+import kotlinx.coroutines.launch
 
 @Composable
 fun HelpSupportScreen(
@@ -61,19 +67,28 @@ fun HelpSupportScreen(
     onShowMessage: (String) -> Unit,
     isCloudAuthenticated: Boolean = false,
     onSubmitSupportTicket: (suspend (subject: String, message: String) -> Result<String>)? = null,
+    myTickets: List<SupportTicketDto> = emptyList(),
+    onLoadTicketMessages: (suspend (ticketId: String) -> Result<List<SupportMessageDto>>)? = null,
+    onReplySupportTicket: (suspend (ticketId: String, body: String) -> Result<Unit>)? = null,
+    isCloudMode: Boolean = false,
 ) {
     val ext = AmberlyThemeDefaults.colors
     val scope = rememberCoroutineScope()
     val topics = listOf("All", "Payments", "Tasks & Surveys", "Account")
     var selectedTopic by remember { mutableStateOf("All") }
-    var expandedFaqId by remember { mutableStateOf<String?>(MockRepository.faqItems.first().id) }
+    var expandedFaqId by remember { mutableStateOf<String?>(AppCatalogDefaults.faqItems.first().id) }
     var issueSubject by remember { mutableStateOf("") }
     var issueMessage by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var submittedMessage by remember { mutableStateOf<String?>(null) }
     var submitError by remember { mutableStateOf<String?>(null) }
 
-    val filteredFaqs = MockRepository.faqItems.filter {
+    var expandedTicketId by remember { mutableStateOf<String?>(null) }
+    var ticketMessages by remember { mutableStateOf<Map<String, List<SupportMessageDto>>>(emptyMap()) }
+    var replyDraft by remember { mutableStateOf("") }
+    var isSendingReply by remember { mutableStateOf(false) }
+
+    val filteredFaqs = AppCatalogDefaults.faqItems.filter {
         selectedTopic == "All" || it.topic == selectedTopic
     }
 
@@ -85,7 +100,7 @@ fun HelpSupportScreen(
     ) {
         SubScreenHeader(
             title = "Help & Support",
-            subtitle = "Answers & assistance",
+            subtitle = "Answers, tickets & replies",
             onBack = onBack,
         )
 
@@ -124,6 +139,176 @@ fun HelpSupportScreen(
                 }
             }
 
+            // Authenticated user's live support tickets
+            if (isCloudAuthenticated) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "My support tickets",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        if (myTickets.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, ext.border),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "No support tickets submitted yet. Use the form below if you need help.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(14.dp),
+                                )
+                            }
+                        } else {
+                            myTickets.forEach { ticket ->
+                                val tid = ticket.id.orEmpty()
+                                val expanded = expandedTicketId == tid && tid.isNotBlank()
+                                val messages = ticketMessages[tid].orEmpty()
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, if (expanded) ext.accentMuted else ext.border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = ticket.subject,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = "${ticket.category} · ${ticket.createdAt.take(10)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            StatusBadge(
+                                                label = ticket.status,
+                                                tone = when (ticket.status) {
+                                                    "RESOLVED" -> BadgeTone.SUCCESS
+                                                    "CLOSED" -> BadgeTone.NEUTRAL
+                                                    "IN_PROGRESS" -> BadgeTone.ACCENT
+                                                    else -> BadgeTone.WARNING
+                                                },
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                if (expanded) {
+                                                    expandedTicketId = null
+                                                } else if (tid.isNotBlank()) {
+                                                    expandedTicketId = tid
+                                                    replyDraft = ""
+                                                    onLoadTicketMessages?.let { loader ->
+                                                        scope.launch {
+                                                            loader(tid).onSuccess { loaded ->
+                                                                ticketMessages = ticketMessages + (tid to loaded)
+                                                            }.onFailure { err ->
+                                                                onShowMessage(err.message ?: "Could not load replies.")
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Forum,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.size(6.dp))
+                                            Text(if (expanded) "Hide conversation" else "View replies")
+                                        }
+                                        AnimatedVisibility(visible = expanded) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                HorizontalDivider(color = ext.border)
+                                                if (messages.isEmpty()) {
+                                                    Text(
+                                                        text = "No messages loaded yet.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                } else {
+                                                    messages.forEach { msg ->
+                                                        Surface(
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (msg.isStaffReply) ext.accentSoft else ext.secondaryBackground,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        ) {
+                                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                                Text(
+                                                                    text = if (msg.isStaffReply) "Amberly Support" else "You",
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                                    color = if (msg.isStaffReply) ext.onAccentSoft else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                )
+                                                                Text(
+                                                                    text = msg.body,
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (ticket.status != "CLOSED" && onReplySupportTicket != null) {
+                                                    OutlinedTextField(
+                                                        value = replyDraft,
+                                                        onValueChange = { replyDraft = it },
+                                                        label = { Text("Add a follow-up reply") },
+                                                        minLines = 2,
+                                                        modifier = Modifier.fillMaxWidth().testTag("support_reply_input"),
+                                                    )
+                                                    PrimaryButton(
+                                                        text = if (isSendingReply) "Sending..." else "Send reply",
+                                                        enabled = !isSendingReply && replyDraft.trim().isNotEmpty(),
+                                                        testTag = "support_reply_send_button",
+                                                        onClick = {
+                                                            val clean = replyDraft.trim()
+                                                            isSendingReply = true
+                                                            scope.launch {
+                                                                onReplySupportTicket(tid, clean)
+                                                                    .onSuccess {
+                                                                        replyDraft = ""
+                                                                        onShowMessage("Reply sent")
+                                                                        onLoadTicketMessages?.invoke(tid)?.onSuccess { loaded ->
+                                                                            ticketMessages = ticketMessages + (tid to loaded)
+                                                                        }
+                                                                    }
+                                                                    .onFailure { err ->
+                                                                        onShowMessage(err.message ?: "Failed to send reply.")
+                                                                    }
+                                                                isSendingReply = false
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // FAQ Filters
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -154,7 +339,7 @@ fun HelpSupportScreen(
                 )
             }
 
-            // Report an issue / Contact Support form
+            // Contact Support form
             item {
                 Surface(
                     modifier = Modifier
@@ -193,7 +378,7 @@ fun HelpSupportScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = BrandConfig.SUPPORT_EMAIL,
+                                    text = if (isCloudAuthenticated) "In-app support queue" else BrandConfig.SUPPORT_EMAIL,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -303,9 +488,10 @@ fun HelpSupportScreen(
                             text = when {
                                 isSubmitting -> "Submitting..."
                                 isCloudAuthenticated -> "Submit Support Ticket"
+                                isCloudMode -> "Sign in required to submit"
                                 else -> "Send Message (Preview)"
                             },
-                            enabled = !isSubmitting,
+                            enabled = !isSubmitting && !(isCloudMode && !isCloudAuthenticated),
                             onClick = {
                                 val cleanSubject = issueSubject.trim()
                                 val cleanMessage = issueMessage.trim()
@@ -334,12 +520,14 @@ fun HelpSupportScreen(
                                             isSubmitting = false
                                         }
                                     }
-                                } else {
+                                } else if (!isCloudMode) {
                                     val previewMsg = "Preview message logged locally. Sign in to send a live support ticket."
                                     submittedMessage = previewMsg
                                     issueSubject = ""
                                     issueMessage = ""
                                     onShowMessage("Support request preview submitted")
+                                } else {
+                                    submitError = "Please sign in to submit a live support ticket."
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),

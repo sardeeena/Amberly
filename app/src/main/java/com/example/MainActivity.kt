@@ -26,6 +26,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.NotificationCategory
 import com.example.data.local.AmberlyDatabase
 import com.example.data.local.AmberlyRepository
 import com.example.data.local.DataStoreSettingsRepository
@@ -42,8 +43,6 @@ import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.admin.AdminViewModel
 import com.example.ui.navigation.AdaptiveAppShell
 import com.example.ui.navigation.AppRoutes
-import io.github.jan.supabase.auth.handleDeeplinks
-import kotlinx.coroutines.launch
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.HelpSupportScreen
 import com.example.ui.screens.HomeScreen
@@ -61,6 +60,9 @@ import com.example.ui.screens.WalletScreen
 import com.example.ui.screens.WithdrawScreen
 import com.example.ui.state.RewardsViewModel
 import com.example.ui.theme.AmberlyTheme
+import io.github.jan.supabase.auth.handleDeeplinks
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var authRepositoryRef: SupabaseAuthRepository? = null
@@ -126,7 +128,7 @@ fun AmberlyApp(
     adminRepository: AdminRepository? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val authState by (authRepository?.authState ?: remember { kotlinx.coroutines.flow.MutableStateFlow<AuthSessionState>(AuthSessionState.UnconfiguredOffline) })
+    val authState by (authRepository?.authState ?: remember { MutableStateFlow<AuthSessionState>(AuthSessionState.UnconfiguredOffline) })
         .collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -135,6 +137,10 @@ fun AmberlyApp(
     val scope = rememberCoroutineScope()
     var showAuthDialog by remember { mutableStateOf(false) }
 
+    val syncingRepo = repository as? SyncingAmberlyRepository
+    val isCloudMode = syncingRepo?.isCloudConfigured == true ||
+        authState !is AuthSessionState.UnconfiguredOffline
+
     LaunchedEffect(state.snackbarMessage) {
         state.snackbarMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -142,13 +148,23 @@ fun AmberlyApp(
         }
     }
 
-    // Bind authenticated profile & hydrate Room local cache when a real Supabase session becomes active.
+    // Bind authenticated profile, sync from Supabase, and manage lifecycle-scoped Realtime updates.
     LaunchedEffect(authState) {
         viewModel.bindAuthenticatedUser(authState.currentAccess)
-        if (authState is AuthSessionState.Authenticated && repository is SyncingAmberlyRepository) {
-            repository.syncFromServer().onFailure { err ->
+        if (authState is AuthSessionState.Authenticated && syncingRepo != null && syncingRepo.isCloudConfigured) {
+            syncingRepo.syncFromServer().onFailure { err ->
                 viewModel.showMessage("Cloud sync failed: ${err.message ?: "Check your connection and retry."}")
             }
+            // Collect Realtime updates for wallet, notifications, withdrawals, and support replies.
+            try {
+                syncingRepo.observeUserRealtimeUpdates().collect { _ ->
+                    syncingRepo.syncFromServer()
+                }
+            } finally {
+                syncingRepo.stopRealtimeUpdates()
+            }
+        } else if (authState is AuthSessionState.SignedOut && syncingRepo != null && syncingRepo.isCloudConfigured) {
+            syncingRepo.stopRealtimeUpdates()
         }
     }
 
@@ -159,6 +175,17 @@ fun AmberlyApp(
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    val handleSignOut: () -> Unit = {
+        scope.launch {
+            syncingRepo?.stopRealtimeUpdates()
+            authRepository?.signOut()
+            if (isCloudMode) {
+                viewModel.clearUserSessionState()
+            }
+            viewModel.showMessage("Signed out")
         }
     }
 
@@ -240,12 +267,7 @@ fun AmberlyApp(
                         onOpenAbout = { navController.navigate(AppRoutes.ABOUT) },
                         authState = authState,
                         onOpenAuth = { showAuthDialog = true },
-                        onSignOut = {
-                            scope.launch {
-                                authRepository?.signOut()
-                                viewModel.showMessage("Signed out")
-                            }
-                        },
+                        onSignOut = handleSignOut,
                         onOpenAdmin = {
                             if (authState.canAccessAdmin) {
                                 navController.navigate(AppRoutes.ADMIN)
@@ -259,7 +281,6 @@ fun AmberlyApp(
                     arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
                 ) { entry ->
                     val taskId = entry.arguments?.getString("taskId").orEmpty()
-                    val isCloudMode = authState !is AuthSessionState.UnconfiguredOffline
                     TaskDetailScreen(
                         task = state.tasks.firstOrNull { it.id == taskId },
                         currency = state.settings.currency,
@@ -282,7 +303,6 @@ fun AmberlyApp(
                     arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
                 ) { entry ->
                     val taskId = entry.arguments?.getString("taskId").orEmpty()
-                    val isCloudMode = authState !is AuthSessionState.UnconfiguredOffline
                     SurveyScreen(
                         task = state.tasks.firstOrNull { it.id == taskId },
                         currency = state.settings.currency,
@@ -292,6 +312,7 @@ fun AmberlyApp(
                         onClearDraft = viewModel::clearSurveyDraft,
                         onBack = { navController.popBackStack() },
                         onCompleteSurvey = viewModel::completeTaskAndAwait,
+                        onSubmitSurveyAnswers = viewModel::submitSurveyAndAwait,
                         onGoToWallet = {
                             navController.popBackStack(AppRoutes.HOME, inclusive = false)
                             navigateToTopLevel(AppRoutes.WALLET)
@@ -300,7 +321,6 @@ fun AmberlyApp(
                 }
 
                 composable(AppRoutes.WITHDRAW) {
-                    val isCloudMode = authState !is AuthSessionState.UnconfiguredOffline
                     WithdrawScreen(
                         state = state,
                         isCloudMode = isCloudMode,
@@ -322,6 +342,15 @@ fun AmberlyApp(
                         onSelectCategory = viewModel::selectNotificationCategory,
                         onMarkRead = viewModel::markNotificationRead,
                         onMarkAllRead = viewModel::markAllNotificationsRead,
+                        onOpenNotificationCategory = { category ->
+                            when (category) {
+                                NotificationCategory.WITHDRAWALS -> navigateToTopLevel(AppRoutes.WALLET)
+                                NotificationCategory.TASKS, NotificationCategory.OFFERS -> navigateToTopLevel(AppRoutes.TASKS)
+                                NotificationCategory.REWARDS -> navigateToTopLevel(AppRoutes.REWARDS)
+                                NotificationCategory.ACCOUNT, NotificationCategory.ACHIEVEMENTS -> navigateToTopLevel(AppRoutes.PROFILE)
+                                NotificationCategory.ALL -> Unit
+                            }
+                        },
                     )
                 }
 
@@ -335,12 +364,19 @@ fun AmberlyApp(
                         onUpdateSettings = viewModel::updateSettings,
                         onShowMessage = viewModel::showMessage,
                         onOpenAuth = { showAuthDialog = true },
-                        onSignOut = {
-                            scope.launch {
-                                authRepository?.signOut()
-                                viewModel.showMessage("Signed out")
+                        onSignOut = handleSignOut,
+                        onUpdateProfileName = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                            { newName ->
+                                syncingRepo.updateProfileName(newName).onSuccess {
+                                    authRepository?.refreshAccessContext()
+                                }
                             }
-                        },
+                        } else null,
+                        onRequestAccountDeletion = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                            { reason ->
+                                syncingRepo.requestAccountDeletion(reason)
+                            }
+                        } else null,
                     )
                 }
 
@@ -350,8 +386,16 @@ fun AmberlyApp(
                         onBack = { navController.popBackStack() },
                         onShowMessage = viewModel::showMessage,
                         isCloudAuthenticated = isAuthed,
-                        onSubmitSupportTicket = if (repository is SyncingAmberlyRepository) {
-                            { subject, body -> repository.submitSupportTicket(subject, body) }
+                        isCloudMode = isCloudMode,
+                        onSubmitSupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                            { subject, body -> syncingRepo.submitSupportTicket(subject, body) }
+                        } else null,
+                        myTickets = state.supportTickets,
+                        onLoadTicketMessages = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                            { ticketId -> syncingRepo.fetchMyTicketMessages(ticketId) }
+                        } else null,
+                        onReplySupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                            { ticketId, body -> syncingRepo.replySupportTicket(ticketId, body) }
                         } else null,
                     )
                 }
@@ -366,7 +410,7 @@ fun AmberlyApp(
                 composable(AppRoutes.ABOUT) {
                     AboutScreen(
                         onBack = { navController.popBackStack() },
-                        isCloudMode = authState !is AuthSessionState.UnconfiguredOffline,
+                        isCloudMode = isCloudMode,
                     )
                 }
 
@@ -396,12 +440,7 @@ fun AmberlyApp(
                 email = recovery.email,
                 authRepository = authRepository,
                 onCompleted = { msg -> viewModel.showMessage(msg) },
-                onCancel = {
-                    scope.launch {
-                        authRepository.signOut()
-                        viewModel.showMessage("Password recovery cancelled")
-                    }
-                },
+                onCancel = handleSignOut,
             )
         }
     }

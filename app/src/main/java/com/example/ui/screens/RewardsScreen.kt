@@ -276,7 +276,11 @@ fun RewardsScreen(
 
         item {
             PrototypeBanner(
-                text = "Local prototype · Gift cards deduct points only; cash conversions credit wallet cash explicitly",
+                text = if (state.isCloudMode) {
+                    "Gift cards deduct points only; cash conversions credit your Amberly wallet cash balance"
+                } else {
+                    "Offline preview · Gift cards deduct points only; cash conversions credit local wallet cash"
+                },
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
@@ -285,13 +289,18 @@ fun RewardsScreen(
     pendingReward?.let { reward ->
         val effectNote = if (reward.category == RewardCategory.CASH) {
             val converted = FinancialCalculator.convertPointsToCashCents(reward.requiredPoints)
-            "Deducts ${CurrencyFormatter.formatPoints(reward.requiredPoints)} and adds ${CurrencyFormatter.formatCents(converted, state.settings.currency)} to your local cash wallet."
+            "Deducts ${CurrencyFormatter.formatPoints(reward.requiredPoints)} and adds ${CurrencyFormatter.formatCents(converted, state.settings.currency)} to your ${if (state.isCloudMode) "Amberly" else "local"} cash wallet."
         } else {
             "Deducts ${CurrencyFormatter.formatPoints(reward.requiredPoints)} only. Your cash balance will not change."
         }
+        val extraNote = if (state.isCloudMode) {
+            "Recorded atomically in your Amberly ledger."
+        } else {
+            "Offline preview — no real voucher or funds are issued."
+        }
         ConfirmActionDialog(
             title = "Redeem ${reward.title}?",
-            body = "$effectNote Prototype only — no real voucher or funds are issued.",
+            body = "$effectNote $extraNote",
             confirmLabel = "Confirm redemption",
             onConfirm = {
                 onRedeemReward(reward.id)

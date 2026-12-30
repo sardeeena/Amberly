@@ -3,6 +3,7 @@ package com.example.ui.state
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppCatalogDefaults
 import com.example.data.AppCurrency
 import com.example.data.AppNotification
 import com.example.data.AppSettings
@@ -23,34 +24,44 @@ import com.example.data.WalletTransaction
 import com.example.data.WithdrawalState
 import com.example.data.local.AmberlyRepository
 import com.example.data.local.PersistedSurveyDraft
+import com.example.data.remote.CloudSyncStatus
+import com.example.data.remote.PlatformSettingsDto
+import com.example.data.remote.SupportTicketDto
+import com.example.data.remote.SyncingAmberlyRepository
 import com.example.domain.AccessContext
 import com.example.domain.ExactCurrencyFormatter
 import com.example.domain.FinancialCalculator
 import com.example.domain.LedgerOperationResult
 import com.example.domain.SurveyDraftAnswers
-import com.example.domain.TaskAvailability
 import com.example.domain.WalletLedgerSnapshot
 import com.example.domain.WithdrawalValidationResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 data class RewardsUiState(
-    val user: UserProfile = MockRepository.initialUser,
-    val ledger: WalletLedgerSnapshot = MockRepository.initialLedger,
-    val tasks: List<RewardTask> = MockRepository.initialTasks,
-    val rewards: List<RewardItem> = MockRepository.initialRewards,
-    val milestones: List<RewardMilestone> = MockRepository.initialMilestones,
-    val transactions: List<WalletTransaction> = MockRepository.initialTransactions,
+    val user: UserProfile = AppCatalogDefaults.guestProfile,
+    val ledger: WalletLedgerSnapshot = WalletLedgerSnapshot(),
+    val tasks: List<RewardTask> = emptyList(),
+    val rewards: List<RewardItem> = emptyList(),
+    val milestones: List<RewardMilestone> = AppCatalogDefaults.milestones,
+    val transactions: List<WalletTransaction> = emptyList(),
     val redemptions: List<RewardRedemptionRecord> = emptyList(),
-    val paymentMethods: List<PaymentMethod> = MockRepository.paymentMethods,
-    val notifications: List<AppNotification> = MockRepository.initialNotifications,
+    val paymentMethods: List<PaymentMethod> = AppCatalogDefaults.paymentMethods,
+    val notifications: List<AppNotification> = emptyList(),
     val surveyDrafts: Map<String, PersistedSurveyDraft> = emptyMap(),
+    val supportTickets: List<SupportTicketDto> = emptyList(),
+    val platformSettings: PlatformSettingsDto = AppCatalogDefaults.defaultPlatformSettings,
+    val accountStatus: String = "ACTIVE",
+    val syncStatus: CloudSyncStatus = CloudSyncStatus.Idle,
+    val isCloudMode: Boolean = false,
+    val isAuthenticated: Boolean = false,
     val settings: AppSettings = AppSettings(),
     // Tasks screen filters
     val taskSearchQuery: String = "",
@@ -65,7 +76,7 @@ data class RewardsUiState(
     // Notifications filters
     val selectedNotificationCategory: NotificationCategory = NotificationCategory.ALL,
     // Withdrawal flow
-    val selectedPaymentMethodId: String = MockRepository.paymentMethods.first().id,
+    val selectedPaymentMethodId: String = AppCatalogDefaults.paymentMethods.first().id,
     val withdrawalAmountInput: String = "15.00",
     val withdrawalState: WithdrawalState = WithdrawalState.Idle,
     val isWithdrawalInFlight: Boolean = false,
@@ -84,6 +95,9 @@ data class RewardsUiState(
 
     val selectedPaymentMethod: PaymentMethod
         get() = paymentMethods.firstOrNull { it.id == selectedPaymentMethodId } ?: paymentMethods.first()
+
+    val isAccountRestricted: Boolean
+        get() = accountStatus != "ACTIVE"
 
     val filteredTasks: List<RewardTask>
         get() {
@@ -141,7 +155,7 @@ private data class TransientUiState(
     val selectedRewardCategory: RewardCategory = RewardCategory.ALL,
     val selectedTransactionType: TransactionType = TransactionType.ALL,
     val selectedNotificationCategory: NotificationCategory = NotificationCategory.ALL,
-    val selectedPaymentMethodId: String = MockRepository.paymentMethods.first().id,
+    val selectedPaymentMethodId: String = AppCatalogDefaults.paymentMethods.first().id,
     val withdrawalAmountInput: String = "15.00",
     val withdrawalState: WithdrawalState = WithdrawalState.Idle,
     val isWithdrawalInFlight: Boolean = false,
@@ -154,6 +168,9 @@ class RewardsViewModel(
     private val repository: AmberlyRepository,
 ) : ViewModel() {
 
+    private val syncingRepo: SyncingAmberlyRepository? = repository as? SyncingAmberlyRepository
+    private val isCloudMode: Boolean = syncingRepo?.isCloudConfigured == true
+
     private val transient = MutableStateFlow(TransientUiState())
 
     private var activeWithdrawalKey: String? = null
@@ -163,9 +180,40 @@ class RewardsViewModel(
     init {
         viewModelScope.launch {
             repository.ensureSeeded()
+            if (isCloudMode) {
+                syncingRepo?.refreshPublicCatalog()
+            }
             transient.update { it.copy(isInitialized = true) }
         }
     }
+
+    private val rewardsCatalogFlow =
+        if (isCloudMode && syncingRepo != null) {
+            syncingRepo.rewardsFlow
+        } else {
+            flowOf(MockRepository.initialRewards)
+        }
+
+    private val cloudMetaFlow =
+        if (isCloudMode && syncingRepo != null) {
+            combine(
+                syncingRepo.platformSettingsFlow,
+                syncingRepo.accountStatusFlow,
+                syncingRepo.supportTicketsFlow,
+                syncingRepo.syncStatusFlow,
+            ) { settings, status, tickets, syncStatus ->
+                Quad(settings, status, tickets, syncStatus)
+            }
+        } else {
+            flowOf(
+                Quad(
+                    AppCatalogDefaults.defaultPlatformSettings,
+                    "ACTIVE",
+                    emptyList<SupportTicketDto>(),
+                    CloudSyncStatus.Idle,
+                ),
+            )
+        }
 
     val uiState: StateFlow<RewardsUiState> = combine(
         combine(
@@ -184,31 +232,55 @@ class RewardsViewModel(
         ) { drafts, notifications, settings, ui ->
             Quad(drafts, notifications, settings, ui)
         },
-    ) { dbPart, uiPart ->
+        rewardsCatalogFlow,
+        cloudMetaFlow,
+    ) { dbPart, uiPart, catalogRewards, cloudMeta ->
         val (wallet, tasks, transactions, redemptions) = dbPart
         val (drafts, notifications, settings, ui) = uiPart
+        val (platformSettings, accountStatus, supportTickets, syncStatus) = cloudMeta
         val access = ui.authenticatedAccess
-        val baseUser = if (access != null) {
-            val resolvedName = access.fullName.ifBlank {
-                access.email.substringBefore("@").ifBlank { "Amberly Member" }
+
+        val baseUser = when {
+            access != null -> {
+                val resolvedName = access.fullName.ifBlank {
+                    access.email.substringBefore("@").ifBlank { "Amberly Member" }
+                }
+                val initials = resolvedName
+                    .trim()
+                    .split(Regex("\\s+"))
+                    .filter { it.isNotBlank() }
+                    .take(2)
+                    .map { it.first().uppercaseChar() }
+                    .joinToString("")
+                    .ifBlank { "AM" }
+                AppCatalogDefaults.guestProfile.copy(
+                    name = resolvedName,
+                    email = access.email,
+                    initials = initials,
+                    membershipLevel = if (access.isStaff) access.primaryRoleLabel else "Member",
+                    memberSince = "Verified",
+                )
             }
-            val initials = resolvedName
-                .trim()
-                .split(Regex("\\s+"))
-                .filter { it.isNotBlank() }
-                .take(2)
-                .map { it.first().uppercaseChar() }
-                .joinToString("")
-                .ifBlank { "AM" }
-            MockRepository.initialUser.copy(
-                name = resolvedName,
-                email = access.email,
-                initials = initials,
-                membershipLevel = if (access.isStaff) access.primaryRoleLabel else "Member",
-            )
-        } else {
-            MockRepository.initialUser
+            isCloudMode -> AppCatalogDefaults.guestProfile
+            else -> MockRepository.initialUser
         }
+
+        val dynamicPaymentMethods = AppCatalogDefaults.paymentMethods.map { pm ->
+            if (pm.id == "pm_bank") {
+                pm.copy(
+                    minWithdrawalCents = maxOf(pm.minWithdrawalCents, platformSettings.minWithdrawalCents),
+                    maxWithdrawalCents = minOf(pm.maxWithdrawalCents, platformSettings.maxWithdrawalCents),
+                    underThresholdCents = platformSettings.bankFeeThresholdCents,
+                    underThresholdFeeCents = platformSettings.bankUnderThresholdFeeCents,
+                )
+            } else {
+                pm.copy(
+                    minWithdrawalCents = maxOf(pm.minWithdrawalCents, platformSettings.minWithdrawalCents),
+                    maxWithdrawalCents = minOf(pm.maxWithdrawalCents, platformSettings.maxWithdrawalCents),
+                )
+            }
+        }
+
         RewardsUiState(
             user = baseUser.copy(
                 completedTasks = wallet.completedTasksCount,
@@ -217,15 +289,25 @@ class RewardsViewModel(
             ),
             ledger = wallet.ledger,
             tasks = tasks,
+            rewards = catalogRewards,
+            milestones = AppCatalogDefaults.milestones,
             transactions = transactions,
             redemptions = redemptions,
+            paymentMethods = dynamicPaymentMethods,
             notifications = notifications,
             surveyDrafts = drafts,
+            supportTickets = supportTickets,
+            platformSettings = platformSettings,
+            accountStatus = accountStatus,
+            syncStatus = syncStatus,
+            isCloudMode = isCloudMode,
+            isAuthenticated = access != null,
             settings = settings,
             taskSearchQuery = ui.taskSearchQuery,
             selectedTaskCategory = ui.selectedTaskCategory,
             selectedDifficulty = ui.selectedDifficulty,
             selectedSort = ui.selectedSort,
+            isTasksLoading = isCloudMode && syncStatus is CloudSyncStatus.Syncing && tasks.isEmpty(),
             selectedRewardCategory = ui.selectedRewardCategory,
             selectedTransactionType = ui.selectedTransactionType,
             selectedNotificationCategory = ui.selectedNotificationCategory,
@@ -239,8 +321,24 @@ class RewardsViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = RewardsUiState(),
+        initialValue = RewardsUiState(isCloudMode = isCloudMode),
     )
+
+    fun refreshFromServer() {
+        val repo = syncingRepo ?: return
+        if (!isCloudMode) return
+        viewModelScope.launch {
+            if (transient.value.authenticatedAccess != null) {
+                repo.syncFromServer().onFailure { err ->
+                    showMessage("Sync failed: ${err.message ?: "Check connection and retry."}")
+                }
+            } else {
+                repo.refreshPublicCatalog().onFailure { err ->
+                    showMessage("Could not load catalog: ${err.message ?: "Check connection and retry."}")
+                }
+            }
+        }
+    }
 
     fun updateTaskSearch(query: String) {
         transient.update { it.copy(taskSearchQuery = query) }
@@ -279,6 +377,20 @@ class RewardsViewModel(
         transient.update { it.copy(authenticatedAccess = access) }
     }
 
+    fun clearUserSessionState() {
+        viewModelScope.launch {
+            repository.clearUserCache()
+            activeWithdrawalKey = null
+            transient.update {
+                it.copy(
+                    authenticatedAccess = null,
+                    withdrawalState = WithdrawalState.Idle,
+                    isWithdrawalInFlight = false,
+                )
+            }
+        }
+    }
+
     fun completeTask(taskId: String) {
         viewModelScope.launch {
             completeTaskAndAwait(taskId)
@@ -303,6 +415,39 @@ class RewardsViewModel(
                         else -> "Added +${task.rewardPoints} pts"
                     }
                     showMessage(rewardSummary)
+                }
+                is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
+                is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
+                is LedgerOperationResult.InsufficientBalance -> showMessage(result.message)
+                is LedgerOperationResult.PendingReconciliation -> showMessage(result.message)
+            }
+            result
+        } finally {
+            inFlightTaskIds.remove(taskId)
+        }
+    }
+
+    suspend fun submitSurveyAndAwait(
+        taskId: String,
+        answers: SurveyDraftAnswers,
+    ): LedgerOperationResult<WalletLedgerSnapshot> {
+        if (!inFlightTaskIds.add(taskId)) {
+            return LedgerOperationResult.DuplicateIgnored("Survey submission is already in progress.")
+        }
+        return try {
+            val result = if (isCloudMode && syncingRepo != null) {
+                syncingRepo.submitSurveyResponse(taskId, answers)
+            } else {
+                repository.completeTask(taskId)
+            }
+            when (result) {
+                is LedgerOperationResult.Success -> {
+                    val msg = if (isCloudMode) {
+                        "Survey submitted for review."
+                    } else {
+                        "Survey completed locally."
+                    }
+                    showMessage(msg)
                 }
                 is LedgerOperationResult.DuplicateIgnored -> showMessage(result.reason)
                 is LedgerOperationResult.ValidationFailed -> showMessage(result.reason)
@@ -342,7 +487,7 @@ class RewardsViewModel(
                         val msg = if (r.cashConvertedCents > 0L) {
                             "Converted ${ExactCurrencyFormatter.formatPoints(r.pointsSpent)} to ${ExactCurrencyFormatter.formatCents(r.cashConvertedCents, AppCurrency.USD)} cash"
                         } else {
-                            "Preview redemption saved for ${r.title}"
+                            "Redeemed ${r.title}"
                         }
                         showMessage(msg)
                     }
@@ -398,9 +543,6 @@ class RewardsViewModel(
         }
     }
 
-    /**
-     * Step 1: Validates withdrawal inputs strictly before showing confirmation step.
-     */
     fun requestWithdrawalReview() {
         if (transient.value.isWithdrawalInFlight) return
         val snapshot = uiState.value
@@ -446,11 +588,12 @@ class RewardsViewModel(
         }
     }
 
-    /**
-     * Step 2: Executes validated withdrawal atomically in Room with duplicate guard.
-     */
     fun confirmWithdrawal(simulateFailure: Boolean = false) {
         if (transient.value.isWithdrawalInFlight) return
+        if (isCloudMode && simulateFailure) {
+            showMessage("Failure simulation is disabled in production cloud mode.")
+            return
+        }
         val snapshot = uiState.value
         val method = snapshot.selectedPaymentMethod
         val amountInput = snapshot.withdrawalAmountInput
@@ -531,7 +674,6 @@ class RewardsViewModel(
                         }
                     }
                     is LedgerOperationResult.PendingReconciliation -> {
-                        // Intentionally keep activeWithdrawalKey intact so a later retry cannot create a duplicate debit.
                         transient.update {
                             it.copy(
                                 isWithdrawalInFlight = false,
@@ -585,7 +727,7 @@ class RewardsViewModel(
     fun updateLanguage(language: String) {
         viewModelScope.launch {
             repository.updateSettings { it.copy(language = language) }
-            showMessage("Language set to $language (preview)")
+            showMessage("Language preference saved: $language")
         }
     }
 

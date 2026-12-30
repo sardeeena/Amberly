@@ -298,9 +298,16 @@ fun HomeScreen(
             }
         }
 
-        // Subtle prototype disclaimer
+        // Subtle environment/payout disclosure
         item {
-            PrototypeBanner(modifier = Modifier.padding(horizontal = 20.dp))
+            PrototypeBanner(
+                text = if (state.isCloudMode) {
+                    "Synced with Amberly · External payouts locked off pending provider activation"
+                } else {
+                    "Offline preview · Local balances only, no real payouts"
+                },
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
         }
     }
 }

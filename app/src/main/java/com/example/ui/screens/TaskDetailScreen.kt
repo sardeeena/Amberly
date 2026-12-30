@@ -232,7 +232,7 @@ fun TaskDetailScreen(
                                 Text(
                                     text = when {
                                         isCompleted -> "Completed · Reward credited once"
-                                        isUnderReview -> "Submitted · Under simulated review"
+                                        isUnderReview -> if (isCloudMode) "Submitted · Under review" else "Submitted · Under local review"
                                         else -> "Task in progress"
                                     },
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),

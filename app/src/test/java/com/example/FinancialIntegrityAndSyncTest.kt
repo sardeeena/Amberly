@@ -283,7 +283,7 @@ class FinancialIntegrityAndSyncTest {
     }
 
     @Test
-    fun `cloud simulateFailure requires auth and never mutates local Room or calls withdrawal RPC`() = runBlocking {
+    fun `cloud simulateFailure is blocked and never mutates local Room or calls withdrawal RPC`() = runBlocking {
         val unauthRemote = FakeRemoteDataSource(userId = null)
         val unauthRepo = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = unauthRemote, database = database)
         assertTrue(
@@ -295,9 +295,7 @@ class FinancialIntegrityAndSyncTest {
         val authRemote = FakeRemoteDataSource(userId = "uid-1")
         val authRepo = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = authRemote, database = database)
         val simResult = authRepo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "sim_auth", simulateFailure = true)
-        assertTrue(simResult is LedgerOperationResult.Success)
-        assertTrue((simResult as LedgerOperationResult.Success).value.simulatedFailure)
-        assertEquals("SIM-PREVIEW", simResult.value.referenceCode)
+        assertTrue(simResult is LedgerOperationResult.ValidationFailed)
         assertEquals(0, authRemote.withdrawalCalls)
         assertEquals(0, spyLocalRepo.submitWithdrawalCalls)
         assertEquals(before.ledger, spyLocalRepo.walletFlow.first().ledger)

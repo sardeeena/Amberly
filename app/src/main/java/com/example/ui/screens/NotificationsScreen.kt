@@ -50,6 +50,7 @@ fun NotificationsScreen(
     onSelectCategory: (NotificationCategory) -> Unit,
     onMarkRead: (String) -> Unit,
     onMarkAllRead: () -> Unit,
+    onOpenNotificationCategory: ((NotificationCategory) -> Unit)? = null,
 ) {
     val itemsList = state.filteredNotifications
 
@@ -104,7 +105,10 @@ fun NotificationsScreen(
                 items(itemsList, key = { it.id }) { notification ->
                     NotificationRowCard(
                         notification = notification,
-                        onClick = { onMarkRead(notification.id) },
+                        onClick = {
+                            onMarkRead(notification.id)
+                            onOpenNotificationCategory?.invoke(notification.category)
+                        },
                     )
                 }
             }

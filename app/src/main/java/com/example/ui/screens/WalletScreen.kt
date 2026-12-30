@@ -78,7 +78,11 @@ fun WalletScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "Separate cash and points ledgers saved locally",
+                    text = if (state.isCloudMode) {
+                        "Separate cash and points ledgers synced with Supabase"
+                    } else {
+                        "Separate cash and points ledgers saved locally"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -300,7 +304,11 @@ fun WalletScreen(
 
         item {
             PrototypeBanner(
-                text = "Local prototype · Financial figures and payouts are simulated sample records only",
+                text = if (state.isCloudMode) {
+                    "Internal ledger synced with Supabase · External payouts remain locked off"
+                } else {
+                    "Offline preview · Financial figures are local sample records only"
+                },
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }

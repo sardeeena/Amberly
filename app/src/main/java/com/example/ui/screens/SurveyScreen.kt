@@ -82,6 +82,7 @@ fun SurveyScreen(
     onBack: () -> Unit,
     onCompleteSurvey: suspend (String) -> LedgerOperationResult<WalletLedgerSnapshot>,
     onGoToWallet: () -> Unit,
+    onSubmitSurveyAnswers: (suspend (String, SurveyDraftAnswers) -> LedgerOperationResult<WalletLedgerSnapshot>)? = null,
 ) {
     val ext = AmberlyThemeDefaults.colors
     val scope = rememberCoroutineScope()
@@ -160,7 +161,7 @@ fun SurveyScreen(
             }
             Text(
                 text = if (isCloudMode) {
-                    "Thanks for sharing your feedback. We recorded $rewardSummary in your Amberly wallet ledger."
+                    "Thanks for sharing your feedback. Your answers were submitted to Amberly for verification ($rewardSummary upon approval)."
                 } else {
                     "Thanks for sharing your feedback. We recorded $rewardSummary in your local wallet cache."
                 },
@@ -482,7 +483,12 @@ fun SurveyScreen(
                                 validationError = null
                                 scope.launch {
                                     try {
-                                        when (val result = onCompleteSurvey(task.id)) {
+                                        val result = if (onSubmitSurveyAnswers != null) {
+                                            onSubmitSurveyAnswers(task.id, answers)
+                                        } else {
+                                            onCompleteSurvey(task.id)
+                                        }
+                                        when (result) {
                                             is LedgerOperationResult.Success -> isComplete = true
                                             is LedgerOperationResult.DuplicateIgnored -> {
                                                 validationError = result.reason
