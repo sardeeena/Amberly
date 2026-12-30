@@ -18,6 +18,17 @@ DEMO_PATTERNS=(
   "sample balances only"
   "prototype preview"
   "Offline preview"
+  "Prototype request saved"
+  "Prototype only"
+  "Make another preview"
+  "Submit Demo Completion"
+  "Preview failed state"
+  "Send Message \\(Preview\\)"
+  "Simulated request"
+  "Simulated payout failure"
+  "PrototypeBanner"
+  "AdminSimulatedNotice"
+  "simulate_failure_button"
 )
 
 FAILED=0

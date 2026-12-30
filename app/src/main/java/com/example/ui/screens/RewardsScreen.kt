@@ -42,7 +42,7 @@ import com.example.ui.components.CategoryChipRow
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MilestoneCard
-import com.example.ui.components.PrototypeBanner
+import com.example.ui.components.InfoNoticeBanner
 import com.example.ui.components.RewardCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
@@ -275,7 +275,7 @@ fun RewardsScreen(
         }
 
         item {
-            PrototypeBanner(
+            InfoNoticeBanner(
                 text = if (state.isCloudMode) {
                     "Gift cards deduct points only; cash conversions credit your Amberly wallet cash balance"
                 } else {

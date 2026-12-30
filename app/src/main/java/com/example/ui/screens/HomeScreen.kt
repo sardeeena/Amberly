@@ -50,7 +50,7 @@ import com.example.ui.components.FeaturedOpportunityCard
 import com.example.ui.components.MilestoneCard
 import com.example.ui.components.NotificationBellButton
 import com.example.ui.components.PrimaryButton
-import com.example.ui.components.PrototypeBanner
+import com.example.ui.components.InfoNoticeBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StreakPill
 import com.example.ui.components.TaskCard
@@ -300,7 +300,7 @@ fun HomeScreen(
 
         // Subtle environment/payout disclosure
         item {
-            PrototypeBanner(
+            InfoNoticeBanner(
                 text = if (state.isCloudMode) {
                     "Synced with Amberly · External payouts locked off pending provider activation"
                 } else {

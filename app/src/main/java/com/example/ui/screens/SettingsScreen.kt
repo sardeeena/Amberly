@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -35,11 +39,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AppCurrency
 import com.example.data.AppSettings
+import com.example.data.push.PushNotificationManager
+import com.example.data.remote.AccountDeletionRequestDto
 import com.example.domain.AuthSessionState
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.PrimaryButton
@@ -60,8 +67,25 @@ fun SettingsScreen(
     onOpenAuth: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onUpdateProfileName: (suspend (String) -> Result<String>)? = null,
-    onRequestAccountDeletion: (suspend (String) -> Result<String>)? = null,
+    onRequestAccountDeletion: (suspend (confirmPhrase: String, reason: String) -> Result<AccountDeletionRequestDto>)? = null,
+    onSyncPushToken: (() -> Unit)? = null,
+    pushStatusDetail: String? = null,
 ) {
+    val context = LocalContext.current
+    var hasNotificationPermission by remember {
+        mutableStateOf(PushNotificationManager.hasNotificationPermission(context))
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasNotificationPermission = granted
+        if (granted) {
+            onShowMessage("Notification permission enabled.")
+            onSyncPushToken?.invoke()
+        } else {
+            onShowMessage("Notifications remain disabled in system settings.")
+        }
+    }
     val ext = AmberlyThemeDefaults.colors
     val scope = rememberCoroutineScope()
     val settings = state.settings
@@ -160,7 +184,36 @@ fun SettingsScreen(
 
             // Notification Preferences
             item {
-                SettingsGroup(title = "Notification preferences (local)") {
+                SettingsGroup(title = "Push & notification preferences") {
+                    SettingsNavRow(
+                        title = "System push permission",
+                        value = when {
+                            !PushNotificationManager.isFirebaseConfigured(context) -> "Config missing"
+                            hasNotificationPermission -> "Allowed"
+                            else -> "Tap to enable"
+                        },
+                        testTag = "settings_push_permission_row",
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else if (!PushNotificationManager.isFirebaseConfigured(context)) {
+                                onShowMessage("Add app/google-services.json to enable Firebase Cloud Messaging tokens.")
+                            } else {
+                                onSyncPushToken?.invoke()
+                                onShowMessage(pushStatusDetail ?: "Checking push token registration...")
+                            }
+                        },
+                    )
+                    if (!pushStatusDetail.isNullOrBlank()) {
+                        HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        Text(
+                            text = pushStatusDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                    HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsToggleRow(
                         title = "New matched surveys",
                         subtitle = "Alert preference saved on this device",
@@ -213,6 +266,17 @@ fun SettingsScreen(
                         value = "View",
                         onClick = { showTermsDialog = true },
                     )
+                    if (isAuthenticated && state.latestDeletionRequest != null) {
+                        HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        val req = state.latestDeletionRequest
+                        Text(
+                            text = "Deletion request status: ${req.status}" +
+                                (req.errorMessage?.let { " · $it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (req.status == "FAILED") ext.error else ext.onWarningSoft,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
                     if (isAuthenticated && onRequestAccountDeletion != null) {
                         HorizontalDivider(color = ext.border, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
                         Surface(
@@ -231,12 +295,12 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Request account deletion",
+                                    contentDescription = "Delete account",
                                     tint = ext.error,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Text(
-                                    text = "Request account deletion",
+                                    text = "Delete account",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = ext.error,
                                 )
@@ -333,19 +397,29 @@ fun SettingsScreen(
     }
 
     if (showDeleteAccountDialog && onRequestAccountDeletion != null) {
+        var confirmPhrase by remember { mutableStateOf("") }
         var reason by remember { mutableStateOf("") }
         var submitting by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
+        val expectedPhrase = "DELETE MY ACCOUNT"
         AlertDialog(
             onDismissRequest = { if (!submitting) showDeleteAccountDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Request account deletion?", style = MaterialTheme.typography.headlineSmall) },
+            title = { Text("Delete Amberly account?", style = MaterialTheme.typography.headlineSmall) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Your account will be immediately restricted from earning or withdrawing while staff processes deletion. Append-only financial ledger records are retained for compliance.",
+                        text = "This submits your deletion request to the server-side account deletion function. Anonymized financial ledger records are retained for compliance. Type $expectedPhrase to confirm.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = confirmPhrase,
+                        onValueChange = { confirmPhrase = it; error = null },
+                        label = { Text("Confirmation phrase") },
+                        placeholder = { Text(expectedPhrase) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("delete_account_phrase_input"),
                     )
                     OutlinedTextField(
                         value = reason,
@@ -361,16 +435,28 @@ fun SettingsScreen(
             },
             confirmButton = {
                 PrimaryButton(
-                    text = if (submitting) "Submitting..." else "Confirm request",
-                    enabled = !submitting,
+                    text = if (submitting) "Processing..." else "Submit deletion",
+                    enabled = !submitting && confirmPhrase.trim() == expectedPhrase,
                     testTag = "delete_account_confirm_button",
                     onClick = {
                         submitting = true
                         scope.launch {
-                            onRequestAccountDeletion(reason)
-                                .onSuccess { msg ->
-                                    onShowMessage(msg)
-                                    showDeleteAccountDialog = false
+                            onRequestAccountDeletion(confirmPhrase.trim(), reason)
+                                .onSuccess { dto ->
+                                    when (dto.status.uppercase()) {
+                                        "COMPLETED" -> {
+                                            onShowMessage("Account deletion completed. Signing out...")
+                                            showDeleteAccountDialog = false
+                                            onSignOut()
+                                        }
+                                        "FAILED" -> {
+                                            error = dto.errorMessage ?: "Account deletion failed on server."
+                                        }
+                                        else -> {
+                                            onShowMessage("Deletion status: ${dto.status}. Your account is restricted pending completion.")
+                                            showDeleteAccountDialog = false
+                                        }
+                                    }
                                 }
                                 .onFailure { err ->
                                     error = err.message ?: "Failed to submit account deletion request."

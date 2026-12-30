@@ -43,7 +43,7 @@ import com.example.domain.TaskAvailability
 import com.example.ui.components.AmberlyProgressBar
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.PrimaryButton
-import com.example.ui.components.PrototypeBanner
+import com.example.ui.components.InfoNoticeBanner
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.SubScreenHeader
 import com.example.ui.components.TaskThumbnail
@@ -296,7 +296,7 @@ fun TaskDetailScreen(
             }
 
             item {
-                PrototypeBanner(
+                InfoNoticeBanner(
                     text = if (isCloudMode) {
                         "Synced ledger · Verified completions are credited once with idempotency protection"
                     } else {
@@ -347,7 +347,7 @@ fun TaskDetailScreen(
                             testTag = "start_survey_button",
                         )
                         isInProgress -> PrimaryButton(
-                            text = if (isCloudMode) "Submit Completion" else "Submit Demo Completion",
+                            text = "Submit Completion",
                             onClick = { onCompleteTask(task.id) },
                             icon = Icons.Outlined.CheckCircle,
                             modifier = Modifier.fillMaxWidth(),

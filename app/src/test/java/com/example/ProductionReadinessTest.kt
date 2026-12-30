@@ -293,14 +293,14 @@ class ProductionReadinessTest {
     }
 
     @Test
-    fun `submitWithdrawal rejects simulateFailure in cloud mode`() = runTest {
+    fun `submitWithdrawal rejects disabled payment method in cloud mode`() = runTest {
         val remote = FakeRemoteDataSource(userId = "user-123")
         val syncing = SyncingAmberlyRepository(localRepo, remote, db)
+        val disabledMethod = AppCatalogDefaults.paymentMethods.first().copy(enabled = false)
         val res = syncing.submitWithdrawal(
-            method = AppCatalogDefaults.paymentMethods.first(),
+            method = disabledMethod,
             rawAmountInput = "10.00",
             idempotencyKey = "wd_key_1",
-            simulateFailure = true,
         )
         assertTrue(res is LedgerOperationResult.ValidationFailed)
         assertEquals(0, remote.withdrawalCalls)
@@ -383,6 +383,7 @@ class ProductionReadinessTest {
                     onSelectQuickAmountCents = {},
                     onReviewWithdrawal = {},
                     onConfirmWithdrawal = {},
+                    onReconcilePending = {},
                     onRetry = {},
                     onResetState = {},
                 )
@@ -473,7 +474,7 @@ class ProductionReadinessTest {
         var lastDeletionReason: String? = null
 
         override fun currentUserId(): String? = userId
-        override suspend fun fetchSyncPayload(userId: String): ServerSyncPayload = payload
+        override suspend fun fetchSyncPayload(userId: String, pageSize: Long, offset: Long): ServerSyncPayload = payload
         override suspend fun findLedgerEntryByIdempotencyKey(userId: String, idempotencyKey: String): LedgerEntryDto? = null
         override suspend fun findWithdrawalByIdempotencyKey(userId: String, idempotencyKey: String): WithdrawalRequestDto? = null
         override suspend fun findRedemptionByIdempotencyKey(userId: String, idempotencyKey: String): RewardRedemptionDto? = null

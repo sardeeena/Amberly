@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -30,7 +31,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,13 +43,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.data.AppCurrency
 import com.example.data.CurrencyFormatter
 import com.example.data.WithdrawalState
 import com.example.domain.FinancialCalculator
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.InfoNoticeBanner
 import com.example.ui.components.PaymentMethodCard
 import com.example.ui.components.PrimaryButton
-import com.example.ui.components.PrototypeBanner
 import com.example.ui.components.SecondaryButton
 import com.example.ui.components.SubScreenHeader
 import com.example.ui.state.RewardsUiState
@@ -65,7 +66,8 @@ fun WithdrawScreen(
     onAmountChange: (String) -> Unit,
     onSelectQuickAmountCents: (Long) -> Unit,
     onReviewWithdrawal: () -> Unit,
-    onConfirmWithdrawal: (simulateFailure: Boolean) -> Unit,
+    onConfirmWithdrawal: () -> Unit,
+    onReconcilePending: () -> Unit,
     onRetry: () -> Unit,
     onResetState: () -> Unit,
 ) {
@@ -73,7 +75,7 @@ fun WithdrawScreen(
     val method = state.selectedPaymentMethod
     val currency = state.settings.currency
     val parsedCents = FinancialCalculator.parseUsdToCents(state.withdrawalAmountInput) ?: 0L
-    val feeCents = FinancialCalculator.calculateWithdrawalFeeCents(parsedCents, method)
+    val feeCents = if (method != null) FinancialCalculator.calculateWithdrawalFeeCents(parsedCents, method) else 0L
     val totalDebitCents = parsedCents + feeCents
 
     Column(
@@ -84,10 +86,16 @@ fun WithdrawScreen(
     ) {
         SubScreenHeader(
             title = "Withdraw Funds",
-            subtitle = if (isCloudMode) "Real payouts locked off · Ledger request review" else "Backend connection required to submit requests",
+            subtitle = if (isCloudMode) {
+                "Ledger request review · External payouts paused"
+            } else {
+                "Backend connection required to submit requests"
+            },
             onBack = {
                 if (!state.isWithdrawalInFlight) {
-                    onResetState()
+                    if (state.withdrawalState !is WithdrawalState.PendingReconciliation) {
+                        onResetState()
+                    }
                     onBack()
                 }
             },
@@ -117,21 +125,85 @@ fun WithdrawScreen(
                                 modifier = Modifier.size(44.dp),
                             )
                             Text(
-                                text = "Recording payout request...",
+                                text = "Submitting withdrawal request...",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
                             Text(
-                                text = if (isCloudMode) {
-                                    "Recording withdrawal request in your Amberly ledger. External payouts remain locked off."
-                                } else {
-                                    "Updating local Room ledger safely. No real payment is processed."
-                                },
+                                text = "Recording your withdrawal request safely in your Amberly ledger. External payouts remain locked off pending provider activation.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                         }
+                    }
+                }
+
+                is WithdrawalState.PendingReconciliation -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp)
+                            .testTag("withdraw_pending_reconciliation_view")
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(82.dp)
+                                .clip(CircleShape)
+                                .background(ext.warningSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Sync,
+                                contentDescription = "Awaiting confirmation",
+                                tint = ext.onWarningSoft,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            text = "Awaiting confirmation",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = wdState.message,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.secondaryBackground,
+                            border = BorderStroke(1.dp, ext.border),
+                        ) {
+                            Text(
+                                text = "Idempotency key: ${wdState.idempotencyKey.take(18)}...",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(24.dp))
+                        PrimaryButton(
+                            text = "Refresh & Reconcile",
+                            onClick = onReconcilePending,
+                            enabled = !state.isWithdrawalInFlight,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "withdraw_reconcile_button",
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        SecondaryButton(
+                            text = "Back to Wallet",
+                            onClick = onBack,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 
@@ -154,7 +226,7 @@ fun WithdrawScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = "Prototype request saved",
+                                contentDescription = "Withdrawal request saved",
                                 tint = ext.success,
                                 modifier = Modifier.size(42.dp),
                             )
@@ -168,11 +240,7 @@ fun WithdrawScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = if (isCloudMode) {
-                                "Your request for ${CurrencyFormatter.formatCents(wdState.amountCents, currency)} via ${wdState.methodName} (fee ${CurrencyFormatter.formatCents(wdState.feeCents, currency)}) is saved as Pending in your Amberly ledger. External payouts are not yet activated."
-                            } else {
-                                "Simulated request for ${CurrencyFormatter.formatCents(wdState.amountCents, currency)} via ${wdState.methodName} (fee ${CurrencyFormatter.formatCents(wdState.feeCents, currency)}) is logged as Pending in your local wallet. No real funds were moved."
-                            },
+                            text = "Your request for ${CurrencyFormatter.formatCents(wdState.amountCents, currency)} via ${wdState.methodName} (fee ${CurrencyFormatter.formatCents(wdState.feeCents, currency)}) is saved as Pending in your Amberly ledger for staff review. External transfers remain paused.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -184,7 +252,7 @@ fun WithdrawScreen(
                             border = BorderStroke(1.dp, ext.border),
                         ) {
                             Text(
-                                text = "Ref ${wdState.referenceCode} · Prototype only",
+                                text = "Ref ${wdState.referenceCode}",
                                 style = MaterialTheme.typography.labelLarge.tabular(),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -201,7 +269,7 @@ fun WithdrawScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         SecondaryButton(
-                            text = "Make another preview",
+                            text = "New withdrawal request",
                             onClick = onResetState,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -234,7 +302,7 @@ fun WithdrawScreen(
                         }
                         Spacer(Modifier.height(18.dp))
                         Text(
-                            text = "Simulated request failed",
+                            text = "Withdrawal request rejected",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center,
@@ -263,13 +331,37 @@ fun WithdrawScreen(
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         item {
-                            PrototypeBanner(
-                                text = if (isCloudMode) {
-                                    "External payment provider transfers remain locked off pending approval. Withdrawal requests are safely tracked in your Supabase ledger for staff review."
-                                } else {
-                                    "Offline cache mode · No real money transfers or external payment processing occur."
-                                },
+                            InfoNoticeBanner(
+                                text = "External payment provider transfers remain locked off pending approval. Withdrawal requests are tracked in your Supabase ledger for staff review.",
                             )
+                        }
+                        if (isCloudMode && state.pendingOperations.isNotEmpty()) {
+                            item {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ext.warningSoft,
+                                    border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.4f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "${state.pendingOperations.size} pending operation(s) awaiting sync",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = ext.onWarningSoft,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        SecondaryButton(
+                                            text = "Reconcile",
+                                            onClick = onReconcilePending,
+                                            enabled = !state.isWithdrawalInFlight,
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (isCloudMode && state.isAccountRestricted) {
                             item {
@@ -283,6 +375,15 @@ fun WithdrawScreen(
                                 InlineStateBanner(
                                     message = "Platform maintenance is active. New withdrawal requests are temporarily paused.",
                                     isError = false,
+                                )
+                            }
+                        }
+
+                        if (!state.paymentMethodsError.isNullOrBlank()) {
+                            item {
+                                InlineStateBanner(
+                                    message = "Payment methods could not be loaded: ${state.paymentMethodsError}",
+                                    isError = true,
                                 )
                             }
                         }
@@ -314,17 +415,19 @@ fun WithdrawScreen(
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "Limits (USD)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Text(
-                                            text = "${CurrencyFormatter.formatCents(method.minWithdrawalCents, com.example.data.AppCurrency.USD)} – ${CurrencyFormatter.formatCents(method.maxWithdrawalCents, com.example.data.AppCurrency.USD)}",
-                                            style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
+                                    if (method != null) {
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "Limits (${method.currency})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                text = "${CurrencyFormatter.formatCents(method.minWithdrawalCents, AppCurrency.USD)} – ${CurrencyFormatter.formatCents(method.maxWithdrawalCents, AppCurrency.USD)}",
+                                                style = MaterialTheme.typography.labelMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -332,18 +435,12 @@ fun WithdrawScreen(
 
                         if (wdState is WithdrawalState.InvalidAmount) {
                             item {
-                                InlineStateBanner(
-                                    message = wdState.message,
-                                    isError = true,
-                                )
+                                InlineStateBanner(message = wdState.message, isError = true)
                             }
                         }
                         if (wdState is WithdrawalState.InsufficientBalance) {
                             item {
-                                InlineStateBanner(
-                                    message = wdState.message,
-                                    isError = true,
-                                )
+                                InlineStateBanner(message = wdState.message, isError = true)
                             }
                         }
 
@@ -354,160 +451,152 @@ fun WithdrawScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onBackground,
                                 )
-                                state.paymentMethods.forEach { pm ->
-                                    PaymentMethodCard(
-                                        method = pm,
-                                        currency = currency,
-                                        selected = pm.id == state.selectedPaymentMethodId,
-                                        onSelect = { onSelectMethod(pm.id) },
+                                if (state.paymentMethods.isEmpty()) {
+                                    InlineStateBanner(
+                                        message = state.paymentMethodsError
+                                            ?: "No payout methods are currently enabled by the administrator.",
+                                        isError = state.paymentMethodsError != null,
                                     )
+                                } else {
+                                    state.paymentMethods.forEach { pm ->
+                                        PaymentMethodCard(
+                                            method = pm,
+                                            currency = currency,
+                                            selected = pm.id == state.selectedPaymentMethodId,
+                                            onSelect = { onSelectMethod(pm.id) },
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "Withdrawal amount (USD base)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    listOf(500L, 1000L, 1500L, 2500L).forEach { presetCents ->
-                                        val isSelected = parsedCents == presetCents
+                        if (method != null) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = "Withdrawal amount (${method.currency} base)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        listOf(500L, 1000L, 1500L, 2500L).forEach { presetCents ->
+                                            val isSelected = parsedCents == presetCents
+                                            Surface(
+                                                onClick = { onSelectQuickAmountCents(presetCents) },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
+                                                border = if (isSelected) null else BorderStroke(1.dp, ext.border),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = "$${presetCents / 100}",
+                                                        style = MaterialTheme.typography.labelLarge.tabular(),
+                                                        color = if (isSelected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Surface(
-                                            onClick = { onSelectQuickAmountCents(presetCents) },
+                                            onClick = { onSelectQuickAmountCents(state.ledger.availableCashCents) },
                                             shape = RoundedCornerShape(12.dp),
-                                            color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
-                                            border = if (isSelected) null else BorderStroke(1.dp, ext.border),
+                                            color = ext.accentSoft,
+                                            border = BorderStroke(1.dp, ext.accentMuted),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(48.dp),
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Text(
-                                                    text = "$${presetCents / 100}",
-                                                    style = MaterialTheme.typography.labelLarge.tabular(),
-                                                    color = if (isSelected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
+                                                    text = "Max",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = ext.onAccentSoft,
                                                 )
                                             }
                                         }
                                     }
-                                    Surface(
-                                        onClick = { onSelectQuickAmountCents(state.ledger.availableCashCents) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = ext.accentSoft,
-                                        border = BorderStroke(1.dp, ext.accentMuted),
+
+                                    OutlinedTextField(
+                                        value = state.withdrawalAmountInput,
+                                        onValueChange = onAmountChange,
+                                        label = { Text("Custom amount (${method.currency})") },
+                                        prefix = { Text("$ ") },
+                                        singleLine = true,
+                                        isError = wdState is WithdrawalState.InvalidAmount || wdState is WithdrawalState.InsufficientBalance,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                            unfocusedBorderColor = ext.border,
+                                        ),
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp),
+                                            .fillMaxWidth()
+                                            .testTag("withdrawal_amount_input"),
+                                    )
+                                }
+                            }
+
+                            item {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, ext.border),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Withdrawal summary",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        SummaryRow("Method", method.name)
+                                        SummaryRow("Requested amount", CurrencyFormatter.formatCents(parsedCents, currency))
+                                        SummaryRow(
+                                            "Estimated fee (verified on server)",
+                                            if (feeCents > 0L) CurrencyFormatter.formatCents(feeCents, currency) else "Free",
+                                        )
+                                        SummaryRow("Expected processing", method.processingTime)
+                                        HorizontalDivider(color = ext.border, thickness = 1.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
                                             Text(
-                                                text = "Max",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = ext.onAccentSoft,
+                                                text = "Total debited",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = CurrencyFormatter.formatCents(totalDebitCents, currency),
+                                                style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
                                             )
                                         }
                                     }
                                 }
-
-                                OutlinedTextField(
-                                    value = state.withdrawalAmountInput,
-                                    onValueChange = onAmountChange,
-                                    label = { Text("Custom amount (USD)") },
-                                    prefix = { Text("$ ") },
-                                    singleLine = true,
-                                    isError = wdState is WithdrawalState.InvalidAmount || wdState is WithdrawalState.InsufficientBalance,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = ext.border,
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("withdrawal_amount_input"),
-                                )
                             }
                         }
 
                         item {
-                            Surface(
+                            PrimaryButton(
+                                text = "Review Withdrawal Request",
+                                onClick = onReviewWithdrawal,
+                                enabled = method != null &&
+                                    !state.isWithdrawalInFlight &&
+                                    !(isCloudMode && (state.isAccountRestricted || state.platformSettings.maintenanceMode)),
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, ext.border),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Text(
-                                        text = "Withdrawal summary",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    SummaryRow("Method", method.name)
-                                    SummaryRow("Requested amount", CurrencyFormatter.formatCents(parsedCents, currency))
-                                    SummaryRow(
-                                        "Applicable fee",
-                                        if (feeCents > 0L) CurrencyFormatter.formatCents(feeCents, currency) else "Free",
-                                    )
-                                    SummaryRow("Expected processing", method.processingTime)
-                                    HorizontalDivider(color = ext.border, thickness = 1.dp)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "Total debited",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Text(
-                                            text = CurrencyFormatter.formatCents(totalDebitCents, currency),
-                                            style = MaterialTheme.typography.titleMedium.tabular().copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                PrimaryButton(
-                                    text = "Review Withdrawal Request",
-                                    onClick = onReviewWithdrawal,
-                                    enabled = !state.isWithdrawalInFlight &&
-                                        !(isCloudMode && (state.isAccountRestricted || state.platformSettings.maintenanceMode)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    testTag = "review_withdrawal_button",
-                                )
-                                if (!isCloudMode) {
-                                    TextButton(
-                                        onClick = { onConfirmWithdrawal(true) },
-                                        enabled = !state.isWithdrawalInFlight,
-                                        modifier = Modifier.testTag("simulate_failure_button"),
-                                    ) {
-                                        Text(
-                                            text = "Preview failed state (no debit)",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
+                                testTag = "review_withdrawal_button",
+                            )
                         }
                     }
                 }
@@ -518,14 +607,10 @@ fun WithdrawScreen(
     val confirmState = state.withdrawalState
     if (confirmState is WithdrawalState.Confirming) {
         ConfirmActionDialog(
-            title = if (isCloudMode) "Confirm withdrawal request?" else "Confirm local request?",
-            body = if (isCloudMode) {
-                "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in your Amberly ledger — real payouts remain disabled."
-            } else {
-                "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in local cache storage — no real transfer occurs."
-            },
+            title = "Confirm withdrawal request?",
+            body = "Request ${CurrencyFormatter.formatCents(confirmState.amountCents, currency)} via ${confirmState.methodName} (fee ${CurrencyFormatter.formatCents(confirmState.feeCents, currency)}, total debit ${CurrencyFormatter.formatCents(confirmState.totalDebitCents, currency)}). Saved as Pending in your Amberly ledger — real payouts remain disabled until activated.",
             confirmLabel = "Submit request",
-            onConfirm = { onConfirmWithdrawal(false) },
+            onConfirm = onConfirmWithdrawal,
             onDismiss = onResetState,
         )
     }

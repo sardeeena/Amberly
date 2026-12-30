@@ -85,7 +85,7 @@ class LocalRepositoryTest {
         assertTrue(rewardRes is LedgerOperationResult.ValidationFailed)
 
         val paypal = MockRepository.paymentMethods.first { it.id == "pm_paypal" }
-        val withdrawRes = repository.submitWithdrawal(paypal, "10.00", "wd_key_1", simulateFailure = false)
+        val withdrawRes = repository.submitWithdrawal(paypal, "10.00", "wd_key_1")
         assertTrue(withdrawRes is LedgerOperationResult.ValidationFailed)
     }
 

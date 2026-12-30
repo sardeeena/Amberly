@@ -160,6 +160,8 @@ data class PaymentMethod(
     val minWithdrawalCents: Long,
     val maxWithdrawalCents: Long,
     val iconKey: String,
+    val currency: String = "USD",
+    val enabled: Boolean = true,
 )
 
 sealed interface WithdrawalState {
@@ -181,6 +183,13 @@ sealed interface WithdrawalState {
     ) : WithdrawalState
 
     data object Pending : WithdrawalState
+    data class PendingReconciliation(
+        val message: String,
+        val idempotencyKey: String,
+        val methodId: String,
+        val amountInput: String,
+    ) : WithdrawalState
+
     data class Success(
         val amountCents: Long,
         val feeCents: Long,

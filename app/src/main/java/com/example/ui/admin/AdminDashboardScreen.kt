@@ -75,7 +75,7 @@ import com.example.domain.AdminModule
 import com.example.domain.AuthSessionState
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.PrimaryButton
-import com.example.ui.components.PrototypeBanner
+import com.example.ui.components.InfoNoticeBanner
 import com.example.ui.theme.AmberlyThemeDefaults
 
 @Composable
@@ -445,6 +445,6 @@ internal fun AdminSectionCard(
 }
 
 @Composable
-internal fun AdminSimulatedNotice() {
-    PrototypeBanner(text = "Live Supabase Admin Console · External payouts locked off pending payment provider activation.")
+internal fun AdminLedgerNotice() {
+    InfoNoticeBanner(text = "Live Supabase Admin Console · External payouts locked off pending payment provider activation.")
 }

@@ -85,3 +85,21 @@ data class RedemptionEntity(
     val dateLabel: String,
     val createdAtMillis: Long,
 )
+
+@Entity(
+    tableName = "pending_operations",
+    indices = [Index(value = ["userId", "operationType", "targetId"])],
+)
+data class PendingOperationEntity(
+    @PrimaryKey val idempotencyKey: String,
+    val userId: String,
+    val operationType: String,
+    val targetId: String,
+    val amountCents: Long = 0L,
+    val methodId: String? = null,
+    val status: String,
+    val errorMessage: String? = null,
+    val createdAtMillis: Long,
+    val lastCheckedAtMillis: Long,
+)
+

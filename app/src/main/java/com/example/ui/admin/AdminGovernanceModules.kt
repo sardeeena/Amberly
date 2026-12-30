@@ -276,7 +276,7 @@ internal fun AdminPlatformSettingsModule(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { AdminSimulatedNotice() }
+        item { AdminLedgerNotice() }
         if (current == null) {
             item {
                 AdminSectionCard {
@@ -349,6 +349,51 @@ internal fun AdminPlatformSettingsModule(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+            }
+        }
+        item {
+            AdminSectionCard {
+                Text("Payment Method Catalog (${state.paymentMethods.size})", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Enabled methods and server-enforced fees/limits are loaded dynamically by the Android app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.paymentMethods.isEmpty()) {
+                    Text(
+                        "No payment methods loaded from Supabase yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    state.paymentMethods.forEach { method ->
+                        var enabled by remember(method.id, method.enabled) { mutableStateOf(method.enabled) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${method.displayName} (${method.currency})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                                Text(
+                                    "Limits: $${method.minWithdrawalCents / 100}–$${method.maxWithdrawalCents / 100} · Flat fee: ${method.flatFeeCents}¢",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = enabled,
+                                onCheckedChange = { checked ->
+                                    enabled = checked
+                                    viewModel.savePaymentMethod(method.copy(enabled = checked))
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

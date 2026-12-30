@@ -48,7 +48,7 @@ import com.example.domain.TaskAvailability
 import com.example.ui.components.AmberlyLogo
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateView
-import com.example.ui.components.PrototypeBanner
+import com.example.ui.components.InfoNoticeBanner
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.SubScreenHeader
 import com.example.ui.components.TransactionRow
@@ -539,7 +539,7 @@ fun AboutScreen(
                     modifier = Modifier.padding(18.dp),
                 )
             }
-            PrototypeBanner(
+            InfoNoticeBanner(
                 text = if (isCloudMode) {
                     "Supabase connected · External payouts remain locked off pending payment provider activation."
                 } else {

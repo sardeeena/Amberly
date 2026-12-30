@@ -1,18 +1,32 @@
 package com.example.data.remote
 
+import android.util.Log
+import com.example.BuildConfig
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.query.filter.FilterOperator
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.postgresChangeFlow
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 data class ServerSyncPayload(
@@ -26,8 +40,10 @@ data class ServerSyncPayload(
     val surveys: List<AdminSurveyDto> = emptyList(),
     val surveyQuestions: List<AdminSurveyQuestionDto> = emptyList(),
     val rewards: List<AdminRewardDto> = emptyList(),
+    val paymentMethods: List<PaymentMethodDto> = emptyList(),
     val platformSettings: PlatformSettingsDto? = null,
     val supportTickets: List<SupportTicketDto> = emptyList(),
+    val syncWarnings: List<String> = emptyList(),
 )
 
 /**
@@ -37,7 +53,20 @@ data class ServerSyncPayload(
 interface AmberlyRemoteDataSource {
     fun currentUserId(): String?
 
-    suspend fun fetchSyncPayload(userId: String): ServerSyncPayload
+    fun currentAccessToken(): String? = null
+
+    suspend fun fetchSyncPayload(userId: String, pageSize: Long = 50L, offset: Long = 0L): ServerSyncPayload
+
+    suspend fun fetchLedgerPage(userId: String, limit: Long = 50L, offset: Long = 0L): List<LedgerEntryDto> =
+        emptyList()
+
+    suspend fun fetchRedemptionsPage(userId: String, limit: Long = 50L, offset: Long = 0L): List<RewardRedemptionDto> =
+        emptyList()
+
+    suspend fun fetchNotificationsPage(userId: String, limit: Long = 40L, offset: Long = 0L): List<NotificationDto> =
+        emptyList()
+
+    suspend fun fetchPaymentMethods(): List<PaymentMethodDto> = emptyList()
 
     suspend fun findLedgerEntryByIdempotencyKey(userId: String, idempotencyKey: String): LedgerEntryDto?
 
@@ -69,9 +98,18 @@ interface AmberlyRemoteDataSource {
         priority: String = "NORMAL",
     ): JsonObject
 
-    suspend fun fetchMySupportTickets(userId: String): List<SupportTicketDto> = emptyList()
+    suspend fun fetchMySupportTickets(userId: String, limit: Long = 30L, offset: Long = 0L): List<SupportTicketDto> =
+        emptyList()
 
     suspend fun fetchMyTicketMessages(ticketId: String): List<SupportMessageDto> = emptyList()
+
+    suspend fun fetchSupportAttachments(ticketId: String): List<SupportAttachmentDto> = emptyList()
+
+    suspend fun insertSupportAttachment(attachment: SupportAttachmentDto): SupportAttachmentDto =
+        error("Support attachment persistence not implemented")
+
+    suspend fun deleteSupportAttachmentRecord(attachmentId: String): Unit =
+        error("Support attachment deletion not implemented")
 
     suspend fun callReplySupportTicketUser(ticketId: String, body: String): JsonObject =
         error("Support reply RPC not implemented")
@@ -81,6 +119,18 @@ interface AmberlyRemoteDataSource {
 
     suspend fun callRequestAccountDeletion(reason: String): JsonObject =
         error("Account deletion request RPC not implemented")
+
+    suspend fun callDeleteAccountEdgeFunction(confirmPhrase: String, reason: String): JsonObject =
+        error("Account deletion Edge Function not implemented")
+
+    suspend fun callSendPushNotificationEdgeFunction(payload: JsonObject): JsonObject =
+        error("Push notification Edge Function not implemented")
+
+    suspend fun upsertDeviceToken(userId: String, token: String, appVersion: String) {}
+
+    suspend fun deactivateDeviceToken(userId: String, token: String?) {}
+
+    suspend fun fetchLatestDeletionRequest(userId: String): AccountDeletionRequestDto? = null
 
     suspend fun markNotificationRead(id: String)
 
@@ -105,10 +155,20 @@ class SupabaseAmberlyRemoteDataSource(
 ) : AmberlyRemoteDataSource {
 
     private var activeChannelName: String? = null
+    private val json = Json { ignoreUnknownKeys = true }
+    private val httpClient by lazy { HttpClient(OkHttp) }
 
     override fun currentUserId(): String? = client.auth.currentUserOrNull()?.id
 
-    override suspend fun fetchSyncPayload(userId: String): ServerSyncPayload {
+    override fun currentAccessToken(): String? = client.auth.currentAccessTokenOrNull()
+
+    override suspend fun fetchSyncPayload(
+        userId: String,
+        pageSize: Long,
+        offset: Long,
+    ): ServerSyncPayload {
+        val warnings = mutableListOf<String>()
+
         val profile = client.postgrest.from("profiles")
             .select { filter { eq("id", userId) } }
             .decodeSingleOrNull<ProfileDto>()
@@ -117,44 +177,32 @@ class SupabaseAmberlyRemoteDataSource(
             .select { filter { eq("user_id", userId) } }
             .decodeSingleOrNull<WalletAccountDto>()
 
-        val ledger = client.postgrest.from("wallet_ledger_entries")
-            .select {
-                filter { eq("user_id", userId) }
-                order("created_at", Order.DESCENDING)
-                limit(50)
-            }
-            .decodeList<LedgerEntryDto>()
+        val ledger = fetchLedgerPage(userId = userId, limit = pageSize, offset = offset)
 
         val submissions = client.postgrest.from("task_submissions")
             .select { filter { eq("user_id", userId) } }
             .decodeList<TaskSubmissionDto>()
 
-        val redemptions = client.postgrest.from("reward_redemptions")
-            .select {
-                filter { eq("user_id", userId) }
-                order("created_at", Order.DESCENDING)
-                limit(50)
-            }
-            .decodeList<RewardRedemptionDto>()
+        val redemptions = fetchRedemptionsPage(userId = userId, limit = pageSize, offset = offset)
 
-        val notifications = client.postgrest.from("notifications")
-            .select {
-                filter { eq("user_id", userId) }
-                order("created_at", Order.DESCENDING)
-                limit(40)
-            }
-            .decodeList<NotificationDto>()
+        val notifications = fetchNotificationsPage(userId = userId, limit = pageSize, offset = offset)
 
         val tasks = runCatching {
             client.postgrest.from("tasks")
                 .select { filter { eq("status", "PUBLISHED") } }
                 .decodeList<AdminTaskDto>()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to load tasks during sync", err)
+            warnings += "Tasks catalog: ${err.message ?: "unavailable"}"
         }.getOrDefault(emptyList())
 
         val surveys = runCatching {
             client.postgrest.from("surveys")
                 .select { filter { eq("status", "PUBLISHED") } }
                 .decodeList<AdminSurveyDto>()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to load surveys during sync", err)
+            warnings += "Surveys catalog: ${err.message ?: "unavailable"}"
         }.getOrDefault(emptyList())
 
         val surveyQuestions = if (surveys.isNotEmpty()) {
@@ -162,6 +210,9 @@ class SupabaseAmberlyRemoteDataSource(
                 client.postgrest.from("survey_questions")
                     .select { order("position", Order.ASCENDING) }
                     .decodeList<AdminSurveyQuestionDto>()
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to load survey questions during sync", err)
+                warnings += "Survey questions: ${err.message ?: "unavailable"}"
             }.getOrDefault(emptyList())
         } else {
             emptyList()
@@ -171,16 +222,32 @@ class SupabaseAmberlyRemoteDataSource(
             client.postgrest.from("rewards_catalog")
                 .select { filter { eq("is_available", true) } }
                 .decodeList<AdminRewardDto>()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to load rewards catalog during sync", err)
+            warnings += "Rewards catalog: ${err.message ?: "unavailable"}"
+        }.getOrDefault(emptyList())
+
+        val paymentMethods = runCatching {
+            fetchPaymentMethods()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to load payment methods during sync", err)
+            warnings += "Payment methods: ${err.message ?: "unavailable"}"
         }.getOrDefault(emptyList())
 
         val platformSettings = runCatching {
             client.postgrest.from("platform_settings")
                 .select { filter { eq("id", 1) } }
                 .decodeSingleOrNull<PlatformSettingsDto>()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to load platform settings during sync", err)
+            warnings += "Platform settings: ${err.message ?: "unavailable"}"
         }.getOrNull()
 
         val supportTickets = runCatching {
             fetchMySupportTickets(userId)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to load support tickets during sync", err)
+            warnings += "Support tickets: ${err.message ?: "unavailable"}"
         }.getOrDefault(emptyList())
 
         return ServerSyncPayload(
@@ -194,45 +261,90 @@ class SupabaseAmberlyRemoteDataSource(
             surveys = surveys,
             surveyQuestions = surveyQuestions,
             rewards = rewards,
+            paymentMethods = paymentMethods,
             platformSettings = platformSettings,
             supportTickets = supportTickets,
+            syncWarnings = warnings,
         )
     }
 
-    override suspend fun fetchPublishedCatalog(): ServerSyncPayload {
-        val tasks = runCatching {
-            client.postgrest.from("tasks")
-                .select { filter { eq("status", "PUBLISHED") } }
-                .decodeList<AdminTaskDto>()
-        }.getOrDefault(emptyList())
+    override suspend fun fetchLedgerPage(
+        userId: String,
+        limit: Long,
+        offset: Long,
+    ): List<LedgerEntryDto> = client.postgrest.from("wallet_ledger_entries")
+        .select {
+            filter { eq("user_id", userId) }
+            order("created_at", Order.DESCENDING)
+            range(offset, offset + limit - 1L)
+        }
+        .decodeList<LedgerEntryDto>()
 
-        val surveys = runCatching {
-            client.postgrest.from("surveys")
-                .select { filter { eq("status", "PUBLISHED") } }
-                .decodeList<AdminSurveyDto>()
-        }.getOrDefault(emptyList())
+    override suspend fun fetchRedemptionsPage(
+        userId: String,
+        limit: Long,
+        offset: Long,
+    ): List<RewardRedemptionDto> = client.postgrest.from("reward_redemptions")
+        .select {
+            filter { eq("user_id", userId) }
+            order("created_at", Order.DESCENDING)
+            range(offset, offset + limit - 1L)
+        }
+        .decodeList<RewardRedemptionDto>()
+
+    override suspend fun fetchNotificationsPage(
+        userId: String,
+        limit: Long,
+        offset: Long,
+    ): List<NotificationDto> = client.postgrest.from("notifications")
+        .select {
+            filter { eq("user_id", userId) }
+            order("created_at", Order.DESCENDING)
+            range(offset, offset + limit - 1L)
+        }
+        .decodeList<NotificationDto>()
+
+    override suspend fun fetchPaymentMethods(): List<PaymentMethodDto> =
+        client.postgrest.from("payment_methods")
+            .select {
+                filter { eq("enabled", true) }
+                order("sort_order", Order.ASCENDING)
+            }
+            .decodeList<PaymentMethodDto>()
+
+    override suspend fun fetchPublishedCatalog(): ServerSyncPayload {
+        val warnings = mutableListOf<String>()
+
+        val tasks = client.postgrest.from("tasks")
+            .select { filter { eq("status", "PUBLISHED") } }
+            .decodeList<AdminTaskDto>()
+
+        val surveys = client.postgrest.from("surveys")
+            .select { filter { eq("status", "PUBLISHED") } }
+            .decodeList<AdminSurveyDto>()
 
         val surveyQuestions = if (surveys.isNotEmpty()) {
-            runCatching {
-                client.postgrest.from("survey_questions")
-                    .select { order("position", Order.ASCENDING) }
-                    .decodeList<AdminSurveyQuestionDto>()
-            }.getOrDefault(emptyList())
+            client.postgrest.from("survey_questions")
+                .select { order("position", Order.ASCENDING) }
+                .decodeList<AdminSurveyQuestionDto>()
         } else {
             emptyList()
         }
 
-        val rewards = runCatching {
-            client.postgrest.from("rewards_catalog")
-                .select { filter { eq("is_available", true) } }
-                .decodeList<AdminRewardDto>()
+        val rewards = client.postgrest.from("rewards_catalog")
+            .select { filter { eq("is_available", true) } }
+            .decodeList<AdminRewardDto>()
+
+        val paymentMethods = runCatching {
+            fetchPaymentMethods()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to load payment methods during catalog refresh", err)
+            warnings += "Payment methods: ${err.message ?: "unavailable"}"
         }.getOrDefault(emptyList())
 
-        val platformSettings = runCatching {
-            client.postgrest.from("platform_settings")
-                .select { filter { eq("id", 1) } }
-                .decodeSingleOrNull<PlatformSettingsDto>()
-        }.getOrNull()
+        val platformSettings = client.postgrest.from("platform_settings")
+            .select { filter { eq("id", 1) } }
+            .decodeSingleOrNull<PlatformSettingsDto>()
 
         return ServerSyncPayload(
             profile = null,
@@ -245,7 +357,9 @@ class SupabaseAmberlyRemoteDataSource(
             surveys = surveys,
             surveyQuestions = surveyQuestions,
             rewards = rewards,
+            paymentMethods = paymentMethods,
             platformSettings = platformSettings,
+            syncWarnings = warnings,
         )
     }
 
@@ -350,14 +464,17 @@ class SupabaseAmberlyRemoteDataSource(
         },
     ).decodeAs<JsonObject>()
 
-    override suspend fun fetchMySupportTickets(userId: String): List<SupportTicketDto> =
-        client.postgrest.from("support_tickets")
-            .select {
-                filter { eq("user_id", userId) }
-                order("created_at", Order.DESCENDING)
-                limit(30)
-            }
-            .decodeList<SupportTicketDto>()
+    override suspend fun fetchMySupportTickets(
+        userId: String,
+        limit: Long,
+        offset: Long,
+    ): List<SupportTicketDto> = client.postgrest.from("support_tickets")
+        .select {
+            filter { eq("user_id", userId) }
+            order("created_at", Order.DESCENDING)
+            range(offset, offset + limit - 1L)
+        }
+        .decodeList<SupportTicketDto>()
 
     override suspend fun fetchMyTicketMessages(ticketId: String): List<SupportMessageDto> =
         client.postgrest.from("support_messages")
@@ -366,6 +483,34 @@ class SupabaseAmberlyRemoteDataSource(
                 order("created_at", Order.ASCENDING)
             }
             .decodeList<SupportMessageDto>()
+
+    override suspend fun fetchSupportAttachments(ticketId: String): List<SupportAttachmentDto> =
+        client.postgrest.from("support_attachments")
+            .select {
+                filter { eq("ticket_id", ticketId) }
+                order("created_at", Order.DESCENDING)
+            }
+            .decodeList<SupportAttachmentDto>()
+
+    override suspend fun insertSupportAttachment(attachment: SupportAttachmentDto): SupportAttachmentDto =
+        client.postgrest.from("support_attachments")
+            .insert(
+                buildJsonObject {
+                    put("ticket_id", attachment.ticketId)
+                    put("user_id", attachment.userId)
+                    put("storage_path", attachment.storagePath)
+                    put("file_name", attachment.fileName)
+                    put("mime_type", attachment.mimeType)
+                    put("size_bytes", attachment.sizeBytes)
+                },
+            ) { select() }
+            .decodeSingle<SupportAttachmentDto>()
+
+    override suspend fun deleteSupportAttachmentRecord(attachmentId: String) {
+        client.postgrest.from("support_attachments").delete {
+            filter { eq("id", attachmentId) }
+        }
+    }
 
     override suspend fun callReplySupportTicketUser(ticketId: String, body: String): JsonObject =
         client.postgrest.rpc(
@@ -392,6 +537,80 @@ class SupabaseAmberlyRemoteDataSource(
             },
         ).decodeAs<JsonObject>()
 
+    override suspend fun callDeleteAccountEdgeFunction(
+        confirmPhrase: String,
+        reason: String,
+    ): JsonObject = callEdgeFunction(
+        functionName = "delete-account",
+        payload = buildJsonObject {
+            put("confirm_phrase", confirmPhrase)
+            put("reason", reason.trim())
+        },
+    )
+
+    override suspend fun callSendPushNotificationEdgeFunction(payload: JsonObject): JsonObject =
+        callEdgeFunction(
+            functionName = "send-push-notification",
+            payload = payload,
+        )
+
+    private suspend fun callEdgeFunction(
+        functionName: String,
+        payload: JsonObject,
+    ): JsonObject {
+        val baseUrl = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
+        val publishableKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
+        val accessToken = currentAccessToken()
+            ?: error("Sign in required before calling $functionName.")
+        val response = httpClient.post("$baseUrl/functions/v1/$functionName") {
+            header("apikey", publishableKey)
+            header("Authorization", "Bearer $accessToken")
+            contentType(ContentType.Application.Json)
+            setBody(payload.toString())
+        }
+        val bodyText = response.bodyAsText()
+        if (response.status.value !in 200..299) {
+            error("Edge function $functionName failed (${response.status.value}): $bodyText")
+        }
+        return json.parseToJsonElement(bodyText).jsonObject
+    }
+
+    override suspend fun upsertDeviceToken(userId: String, token: String, appVersion: String) {
+        client.postgrest.from("device_tokens").upsert(
+            buildJsonObject {
+                put("user_id", userId)
+                put("token", token)
+                put("platform", "ANDROID")
+                put("app_version", appVersion)
+                put("is_active", true)
+            },
+        ) {
+            onConflict = "token"
+        }
+    }
+
+    override suspend fun deactivateDeviceToken(userId: String, token: String?) {
+        client.postgrest.from("device_tokens").update(
+            buildJsonObject { put("is_active", false) },
+        ) {
+            filter {
+                eq("user_id", userId)
+                if (!token.isNullOrBlank()) {
+                    eq("token", token)
+                }
+            }
+        }
+    }
+
+    override suspend fun fetchLatestDeletionRequest(userId: String): AccountDeletionRequestDto? =
+        client.postgrest.from("account_deletion_requests")
+            .select {
+                filter { eq("user_id", userId) }
+                order("requested_at", Order.DESCENDING)
+                limit(1)
+            }
+            .decodeSingleOrNull<AccountDeletionRequestDto>()
+
     override suspend fun markNotificationRead(id: String) {
         client.postgrest.from("notifications").update(
             buildJsonObject { put("is_unread", false) },
@@ -410,18 +629,21 @@ class SupabaseAmberlyRemoteDataSource(
         val channel = client.channel(channelName)
         val walletFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "wallet_accounts"
+            filter("user_id", FilterOperator.EQ, userId)
         }.map { "wallet_accounts" }
         val notifFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "notifications"
+            filter("user_id", FilterOperator.EQ, userId)
         }.map { "notifications" }
         val wdFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "withdrawal_requests"
+            filter("user_id", FilterOperator.EQ, userId)
         }.map { "withdrawal_requests" }
         val msgFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "support_messages"
         }.map { "support_messages" }
-        return kotlinx.coroutines.flow.flow {
-            runCatching { channel.subscribe() }
+        return flow {
+            channel.subscribe()
             merge(walletFlow, notifFlow, wdFlow, msgFlow).collect { tableName ->
                 emit(tableName)
             }
@@ -433,6 +655,12 @@ class SupabaseAmberlyRemoteDataSource(
         activeChannelName = null
         runCatching {
             client.channel(name).unsubscribe()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to unsubscribe realtime channel $name", err)
         }
+    }
+
+    private companion object {
+        const val TAG = "AmberlyRemoteDS"
     }
 }

@@ -36,7 +36,7 @@ data class WithdrawalExecutionResult(
     val amountCents: Long,
     val feeCents: Long,
     val methodName: String,
-    val simulatedFailure: Boolean,
+    val rejectedByServer: Boolean = false,
 )
 
 interface AmberlyRepository {
@@ -58,7 +58,6 @@ interface AmberlyRepository {
         method: PaymentMethod,
         rawAmountInput: String,
         idempotencyKey: String,
-        simulateFailure: Boolean,
     ): LedgerOperationResult<WithdrawalExecutionResult>
 
     suspend fun markNotificationRead(id: String)
@@ -178,7 +177,6 @@ class LocalAmberlyRepository(
         method: PaymentMethod,
         rawAmountInput: String,
         idempotencyKey: String,
-        simulateFailure: Boolean,
     ): LedgerOperationResult<WithdrawalExecutionResult> =
         LedgerOperationResult.ValidationFailed("Sign in and connect to Amberly backend to submit withdrawals.")
 
@@ -202,6 +200,7 @@ class LocalAmberlyRepository(
             draftDao.deleteAll()
             notificationDao.deleteAll()
             redemptionDao.deleteAll()
+            database.pendingOperationDao().deleteAll()
         }
     }
 }

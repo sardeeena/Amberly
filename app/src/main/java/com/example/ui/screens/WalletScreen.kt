@@ -39,7 +39,7 @@ import com.example.data.TransactionType
 import com.example.ui.components.CategoryChipRow
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PrimaryButton
-import com.example.ui.components.PrototypeBanner
+import com.example.ui.components.InfoNoticeBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TransactionRow
 import com.example.ui.state.RewardsUiState
@@ -303,7 +303,7 @@ fun WalletScreen(
         }
 
         item {
-            PrototypeBanner(
+            InfoNoticeBanner(
                 text = if (state.isCloudMode) {
                     "Internal ledger synced with Supabase · External payouts remain locked off"
                 } else {

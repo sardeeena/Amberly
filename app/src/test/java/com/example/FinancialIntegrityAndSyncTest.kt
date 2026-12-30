@@ -176,7 +176,7 @@ class FinancialIntegrityAndSyncTest {
         }
         val repo = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = remote, database = database)
 
-        val result = repo.submitWithdrawal(method, "15.00", "wd_key_41", simulateFailure = false)
+        val result = repo.submitWithdrawal(method, "15.00", "wd_key_41")
         assertTrue("Expected Success, got $result", result is LedgerOperationResult.Success)
         assertEquals("AMB-000041", (result as LedgerOperationResult.Success).value.referenceCode)
         assertEquals(1, remote.withdrawalCalls)
@@ -197,7 +197,7 @@ class FinancialIntegrityAndSyncTest {
         assertTrue(repo.completeTask("t_coffee_survey") is LedgerOperationResult.DuplicateIgnored)
         assertTrue(repo.redeemReward("r_amazon_5", "dup_r") is LedgerOperationResult.DuplicateIgnored)
         assertTrue(
-            repo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "dup_w", false)
+            repo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "dup_w")
                 is LedgerOperationResult.DuplicateIgnored,
         )
         assertEquals(0, spyLocalRepo.completeTaskCalls)
@@ -218,7 +218,7 @@ class FinancialIntegrityAndSyncTest {
         assertTrue(repo.completeTask("t_coffee_survey") is LedgerOperationResult.ValidationFailed)
         assertTrue(repo.redeemReward("r_amazon_5", "fail_r") is LedgerOperationResult.InsufficientBalance)
         assertTrue(
-            repo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "fail_w", false)
+            repo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "fail_w")
                 is LedgerOperationResult.ValidationFailed,
         )
         assertEquals(0, spyLocalRepo.completeTaskCalls)
@@ -255,23 +255,28 @@ class FinancialIntegrityAndSyncTest {
             withdrawalError = SocketTimeoutException("Connection timed out")
         }
         val repoUnknown = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = remoteUnknown, database = database)
-        val pending = repoUnknown.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "wd_uncertain", false)
+        val pending = repoUnknown.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "wd_uncertain")
         assertTrue("Expected PendingReconciliation, got $pending", pending is LedgerOperationResult.PendingReconciliation)
         assertEquals("wd_uncertain", (pending as LedgerOperationResult.PendingReconciliation).idempotencyKey)
         assertEquals(0, spyLocalRepo.submitWithdrawalCalls)
     }
 
     @Test
-    fun `sync failure after successful RPC never retries RPC or calls local mutation`() = runBlocking {
+    fun `sync failure after successful RPC returns PendingReconciliation without fabricating balance or retrying RPC`() = runBlocking {
+        val before = spyLocalRepo.walletFlow.first().ledger
         val remote = FakeRemoteDataSource(userId = "uid-1").apply {
             syncError = IllegalStateException("Temporary sync outage")
         }
         val repo = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = remote, database = database)
 
         val result = repo.completeTask("t_coffee_survey")
-        assertTrue("RPC itself succeeded; sync failure must not fail or double-run RPC", result is LedgerOperationResult.Success)
+        assertTrue(
+            "Expected PendingReconciliation when post-RPC sync fails, got $result",
+            result is LedgerOperationResult.PendingReconciliation,
+        )
         assertEquals(1, remote.completeTaskCalls)
         assertEquals(0, spyLocalRepo.completeTaskCalls)
+        assertEquals("Cached balance must not be mutated without server sync", before, spyLocalRepo.walletFlow.first().ledger)
     }
 
     @Test
@@ -283,19 +288,20 @@ class FinancialIntegrityAndSyncTest {
     }
 
     @Test
-    fun `cloud simulateFailure is blocked and never mutates local Room or calls withdrawal RPC`() = runBlocking {
+    fun `cloud withdrawal fails closed when unauthenticated or method disabled without mutating Room`() = runBlocking {
         val unauthRemote = FakeRemoteDataSource(userId = null)
         val unauthRepo = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = unauthRemote, database = database)
         assertTrue(
-            unauthRepo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "sim_unauth", simulateFailure = true)
+            unauthRepo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "wd_unauth")
                 is LedgerOperationResult.ValidationFailed,
         )
 
         val before = spyLocalRepo.walletFlow.first()
         val authRemote = FakeRemoteDataSource(userId = "uid-1")
         val authRepo = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = authRemote, database = database)
-        val simResult = authRepo.submitWithdrawal(MockRepository.paymentMethods.first(), "15.00", "sim_auth", simulateFailure = true)
-        assertTrue(simResult is LedgerOperationResult.ValidationFailed)
+        val disabledMethod = MockRepository.paymentMethods.first().copy(enabled = false)
+        val disabledResult = authRepo.submitWithdrawal(disabledMethod, "15.00", "wd_disabled")
+        assertTrue(disabledResult is LedgerOperationResult.ValidationFailed)
         assertEquals(0, authRemote.withdrawalCalls)
         assertEquals(0, spyLocalRepo.submitWithdrawalCalls)
         assertEquals(before.ledger, spyLocalRepo.walletFlow.first().ledger)
@@ -428,10 +434,9 @@ class FinancialIntegrityAndSyncTest {
             method: PaymentMethod,
             rawAmountInput: String,
             idempotencyKey: String,
-            simulateFailure: Boolean,
         ): LedgerOperationResult<WithdrawalExecutionResult> {
             submitWithdrawalCalls++
-            return delegate.submitWithdrawal(method, rawAmountInput, idempotencyKey, simulateFailure)
+            return delegate.submitWithdrawal(method, rawAmountInput, idempotencyKey)
         }
         override suspend fun markNotificationRead(id: String) = delegate.markNotificationRead(id)
         override suspend fun markAllNotificationsRead() = delegate.markAllNotificationsRead()
@@ -484,7 +489,7 @@ class FinancialIntegrityAndSyncTest {
 
         override fun currentUserId(): String? = userId
 
-        override suspend fun fetchSyncPayload(userId: String): ServerSyncPayload {
+        override suspend fun fetchSyncPayload(userId: String, pageSize: Long, offset: Long): ServerSyncPayload {
             syncFetchCalls++
             syncError?.let { throw it }
             return ServerSyncPayload(

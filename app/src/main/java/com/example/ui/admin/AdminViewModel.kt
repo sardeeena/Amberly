@@ -14,6 +14,7 @@ import com.example.data.remote.AuditLogDto
 import com.example.data.remote.FraudReportDto
 import com.example.data.remote.LedgerEntryDto
 import com.example.data.remote.NotificationCampaignDto
+import com.example.data.remote.PaymentMethodDto
 import com.example.data.remote.PlatformSettingsDto
 import com.example.data.remote.ProfileDto
 import com.example.data.remote.RewardRedemptionDto
@@ -61,6 +62,7 @@ data class AdminUiState(
     val fraudReports: List<FraudReportDto> = emptyList(),
     val staffRoles: List<UserRoleDto> = emptyList(),
     val platformSettings: PlatformSettingsDto? = null,
+    val paymentMethods: List<PaymentMethodDto> = emptyList(),
     val auditLogs: List<AuditLogDto> = emptyList(),
     // Search & filter inputs
     val userSearch: String = "",
@@ -223,9 +225,16 @@ class AdminViewModel(
                     }
                 }
                 AdminModule.SETTINGS -> {
-                    adminRepository.getPlatformSettings()
-                        .onSuccess { s -> _state.update { it.copy(platformSettings = s, isLoading = false) } }
-                        .onFailure(::handleError)
+                    val sRes = adminRepository.getPlatformSettings()
+                    val pmRes = adminRepository.listPaymentMethods()
+                    _state.update {
+                        it.copy(
+                            platformSettings = sRes.getOrDefault(it.platformSettings),
+                            paymentMethods = pmRes.getOrDefault(it.paymentMethods),
+                            isLoading = false,
+                            errorMessage = sRes.exceptionOrNull()?.message ?: pmRes.exceptionOrNull()?.message,
+                        )
+                    }
                 }
                 AdminModule.AUDIT -> {
                     adminRepository.listAuditLogs()
@@ -383,6 +392,12 @@ class AdminViewModel(
         successMsg = "Platform settings saved (real payments remain locked off).",
         afterReload = AdminModule.SETTINGS,
     ) { adminRepository.updatePlatformSettings(settings) }
+
+    fun savePaymentMethod(method: com.example.data.remote.PaymentMethodDto) = runAction(
+        permission = AdminPermission.SETTINGS_MANAGE,
+        successMsg = "Payment method ${method.displayName} updated.",
+        afterReload = AdminModule.SETTINGS,
+    ) { adminRepository.upsertPaymentMethod(method) }
 
     private fun runAction(
         permission: AdminPermission,

@@ -56,7 +56,7 @@ interface AdminRepository {
     suspend fun upsertReward(reward: AdminRewardDto): Result<Unit>
     suspend fun listRedemptions(): Result<List<RewardRedemptionDto>>
 
-    // Wallets & Withdrawals (Simulated Only)
+    // Wallets & Withdrawals (Internal Ledger Review — Real Payouts Disabled)
     suspend fun listWallets(): Result<List<WalletAccountDto>>
     suspend fun listWithdrawals(): Result<List<WithdrawalRequestDto>>
     suspend fun listLedgerEntries(userId: String? = null): Result<List<LedgerEntryDto>>
@@ -86,9 +86,12 @@ interface AdminRepository {
     suspend fun listStaffRoles(): Result<List<UserRoleDto>>
     suspend fun assignStaffRole(userId: String, roleCode: String, grant: Boolean): Result<Unit>
 
-    // Platform Settings
+    // Platform Settings & Payment Methods
     suspend fun getPlatformSettings(): Result<PlatformSettingsDto>
     suspend fun updatePlatformSettings(settings: PlatformSettingsDto): Result<Unit>
+    suspend fun listPaymentMethods(): Result<List<PaymentMethodDto>> = Result.success(emptyList())
+    suspend fun upsertPaymentMethod(method: PaymentMethodDto): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Payment method updates require Supabase backend."))
 
     // Audit Logs
     suspend fun listAuditLogs(): Result<List<AuditLogDto>>
@@ -432,6 +435,33 @@ class SupabaseAdminRepository(
                 put("p_bank_fee_threshold_cents", settings.bankFeeThresholdCents)
                 put("p_bank_under_threshold_fee_cents", settings.bankUnderThresholdFeeCents)
                 put("p_maintenance_mode", settings.maintenanceMode)
+            },
+        )
+        Unit
+    }
+
+    override suspend fun listPaymentMethods(): Result<List<PaymentMethodDto>> = runCatching {
+        requireClient().postgrest.from("payment_methods")
+            .select { order("sort_order", Order.ASCENDING) }
+            .decodeList<PaymentMethodDto>()
+    }
+
+    override suspend fun upsertPaymentMethod(method: PaymentMethodDto): Result<Unit> = runCatching {
+        requireClient().postgrest.from("payment_methods").upsert(
+            buildJsonObject {
+                put("id", method.id)
+                put("display_name", method.displayName.trim())
+                put("description", method.description.trim())
+                put("processing_time", method.processingTime.trim())
+                put("currency", method.currency.trim().uppercase())
+                put("enabled", method.enabled)
+                put("flat_fee_cents", method.flatFeeCents)
+                put("under_threshold_cents", method.underThresholdCents)
+                put("under_threshold_fee_cents", method.underThresholdFeeCents)
+                put("min_withdrawal_cents", method.minWithdrawalCents)
+                put("max_withdrawal_cents", method.maxWithdrawalCents)
+                put("sort_order", method.sortOrder)
+                put("icon_key", method.iconKey)
             },
         )
         Unit

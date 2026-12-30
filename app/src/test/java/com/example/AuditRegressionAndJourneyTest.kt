@@ -166,7 +166,6 @@ class AuditRegressionAndJourneyTest {
                 method = MockRepository.paymentMethods.first(),
                 rawAmountInput = "15.00",
                 idempotencyKey = UUID.randomUUID().toString(),
-                simulateFailure = false,
             )
             assertTrue("submitWithdrawal must fail closed, got $withdrawResult", withdrawResult is LedgerOperationResult.ValidationFailed)
 

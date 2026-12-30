@@ -66,7 +66,7 @@ internal fun AdminOverviewModule(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { AdminSimulatedNotice() }
+        item { AdminLedgerNotice() }
         if (metrics == null) {
             item {
                 AdminSectionCard {

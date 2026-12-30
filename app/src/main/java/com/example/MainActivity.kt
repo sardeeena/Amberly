@@ -31,12 +31,15 @@ import com.example.data.local.AmberlyDatabase
 import com.example.data.local.AmberlyRepository
 import com.example.data.local.DataStoreSettingsRepository
 import com.example.data.local.LocalAmberlyRepository
+import com.example.data.push.PushNotificationManager
 import com.example.data.remote.AdminRepository
 import com.example.data.remote.AuthRepository
 import com.example.data.remote.SupabaseAdminRepository
+import com.example.data.remote.SupabaseAmberlyRemoteDataSource
 import com.example.data.remote.SupabaseAuthRepository
 import com.example.data.remote.SupabaseClientProvider
 import com.example.data.remote.SupabaseDeepLinks
+import com.example.data.remote.SupabaseStorageRepository
 import com.example.data.remote.SyncingAmberlyRepository
 import com.example.domain.AccessContext
 import com.example.domain.AuthSessionState
@@ -93,10 +96,18 @@ class MainActivity : ComponentActivity() {
                     database = database,
                 )
             }
+            val storageRepository = remember(supabaseClient) {
+                SupabaseStorageRepository(
+                    client = supabaseClient,
+                    remoteDataSource = supabaseClient?.let { SupabaseAmberlyRemoteDataSource(it) },
+                )
+            }
             AmberlyApp(
                 repository = repository,
                 authRepository = authRepository,
                 adminRepository = adminRepository,
+                storageRepository = storageRepository,
+                initialNotificationRoute = intent?.getStringExtra(PushNotificationManager.EXTRA_NOTIFICATION_ROUTE),
             )
         }
     }
@@ -130,7 +141,10 @@ fun AmberlyApp(
     viewModel: RewardsViewModel = viewModel(factory = RewardsViewModel.Factory(repository)),
     authRepository: AuthRepository? = null,
     adminRepository: AdminRepository? = null,
+    storageRepository: SupabaseStorageRepository? = null,
+    initialNotificationRoute: String? = null,
 ) {
+    val context = LocalContext.current.applicationContext
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val effectiveAuthRepository = authRepository ?: remember {
         SupabaseAuthRepository(client = null)
@@ -139,12 +153,13 @@ fun AmberlyApp(
     val scope = rememberCoroutineScope()
     var preferAdminOnNextAuth by remember { mutableStateOf(false) }
     var recoveryLinkExpired by remember { mutableStateOf(false) }
+    var pushStatusDetail by remember { mutableStateOf<String?>(null) }
 
     val syncingRepo = repository as? SyncingAmberlyRepository
     val isCloudMode = syncingRepo?.isCloudConfigured == true ||
         authState !is AuthSessionState.UnconfiguredOffline
 
-    // Bind authenticated profile, sync from Supabase, and manage lifecycle-scoped Realtime updates.
+    // Bind authenticated profile, sync from Supabase, sync FCM token, and manage Realtime updates.
     LaunchedEffect(authState) {
         viewModel.bindAuthenticatedUser(authState.currentAccess)
         when (authState) {
@@ -154,6 +169,8 @@ fun AmberlyApp(
                     syncingRepo.syncFromServer().onFailure { err ->
                         viewModel.showMessage("Cloud sync failed: ${err.message ?: "Check your connection and retry."}")
                     }
+                    val pushStatus = PushNotificationManager.syncDeviceTokenIfPossible(context, syncingRepo)
+                    pushStatusDetail = pushStatus.statusDetail
                     try {
                         syncingRepo.observeUserRealtimeUpdates().collect { _ ->
                             syncingRepo.syncFromServer()
@@ -165,6 +182,7 @@ fun AmberlyApp(
             }
             is AuthSessionState.SignedOut -> {
                 preferAdminOnNextAuth = false
+                pushStatusDetail = null
                 syncingRepo?.stopRealtimeUpdates()
             }
             is AuthSessionState.Error -> {
@@ -180,7 +198,12 @@ fun AmberlyApp(
     val handleSignOut: () -> Unit = {
         scope.launch {
             preferAdminOnNextAuth = false
-            syncingRepo?.stopRealtimeUpdates()
+            syncingRepo?.let { repo ->
+                if (repo.isCloudConfigured) {
+                    PushNotificationManager.deactivateTokenOnLogout(context, repo)
+                }
+                repo.stopRealtimeUpdates()
+            }
             effectiveAuthRepository.signOut()
             viewModel.clearUserSessionState()
             viewModel.showMessage("Signed out")
@@ -267,6 +290,25 @@ fun AmberlyApp(
                         AppRoutes.ADMIN
                     } else {
                         AppRoutes.HOME
+                    }
+                }
+
+                LaunchedEffect(initialNotificationRoute) {
+                    if (!initialNotificationRoute.isNullOrBlank()) {
+                        val allowed = setOf(
+                            AppRoutes.HOME,
+                            AppRoutes.TASKS,
+                            AppRoutes.REWARDS,
+                            AppRoutes.WALLET,
+                            AppRoutes.NOTIFICATIONS,
+                            AppRoutes.HELP_SUPPORT,
+                            AppRoutes.WITHDRAW,
+                        )
+                        if (initialNotificationRoute in allowed) {
+                            navController.navigate(initialNotificationRoute) {
+                                launchSingleTop = true
+                            }
+                        }
                     }
                 }
 
@@ -427,6 +469,7 @@ fun AmberlyApp(
                                 onSelectQuickAmountCents = viewModel::setQuickWithdrawalAmountCents,
                                 onReviewWithdrawal = viewModel::requestWithdrawalReview,
                                 onConfirmWithdrawal = viewModel::confirmWithdrawal,
+                                onReconcilePending = viewModel::reconcilePendingOperations,
                                 onRetry = viewModel::retryWithdrawal,
                                 onResetState = viewModel::resetWithdrawalState,
                             )
@@ -470,10 +513,20 @@ fun AmberlyApp(
                                     }
                                 } else null,
                                 onRequestAccountDeletion = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
-                                    { reason ->
-                                        syncingRepo.requestAccountDeletion(reason)
+                                    { confirmPhrase, reason ->
+                                        syncingRepo.executeAccountDeletion(confirmPhrase, reason)
                                     }
                                 } else null,
+                                onSyncPushToken = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                                    {
+                                        scope.launch {
+                                            val st = PushNotificationManager.syncDeviceTokenIfPossible(context, syncingRepo)
+                                            pushStatusDetail = st.statusDetail
+                                            viewModel.showMessage(st.statusDetail)
+                                        }
+                                    }
+                                } else null,
+                                pushStatusDetail = pushStatusDetail,
                             )
                         }
 
@@ -484,7 +537,10 @@ fun AmberlyApp(
                                 isCloudAuthenticated = true,
                                 isCloudMode = isCloudMode,
                                 onSubmitSupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
-                                    { subject, body -> syncingRepo.submitSupportTicket(subject, body) }
+                                    { subject, body ->
+                                        syncingRepo.submitSupportTicket(subject, body)
+                                            .map { tid -> "Support ticket created (#${tid.take(8)})." }
+                                    }
                                 } else null,
                                 myTickets = state.supportTickets,
                                 onLoadTicketMessages = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
@@ -492,6 +548,17 @@ fun AmberlyApp(
                                 } else null,
                                 onReplySupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
                                     { ticketId, body -> syncingRepo.replySupportTicket(ticketId, body) }
+                                } else null,
+                                onLoadTicketAttachments = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                                    { ticketId -> syncingRepo.fetchSupportAttachments(ticketId) }
+                                } else null,
+                                onUploadTicketAttachment = if (storageRepository?.isConfigured == true) {
+                                    { ticketId, fileName, mimeType, bytes ->
+                                        storageRepository.uploadSupportAttachment(ticketId, fileName, mimeType, bytes)
+                                    }
+                                } else null,
+                                onDeleteTicketAttachment = if (storageRepository?.isConfigured == true) {
+                                    { att -> storageRepository.deleteSupportAttachment(att) }
                                 } else null,
                             )
                         }

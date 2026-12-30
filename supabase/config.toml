@@ -29,3 +29,10 @@ verify_jwt = true
 # The handler fails closed with HTTP 503 while REAL_PAYMENTS_ENABLED is disabled.
 verify_jwt = false
 
+[functions.send-push-notification]
+verify_jwt = true
+
+[functions.delete-account]
+verify_jwt = true
+
+

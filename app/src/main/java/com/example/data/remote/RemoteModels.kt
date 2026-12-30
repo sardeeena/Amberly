@@ -303,3 +303,68 @@ data class AdminAnalyticsSeriesDto(
     @SerialName("daily_cash_credited_cents") val dailyCashCreditedCents: List<DailyCashPointDto> = emptyList(),
     @SerialName("redemptions_by_category") val redemptionsByCategory: List<CategoryCountDto> = emptyList(),
 )
+
+@Serializable
+data class PaymentMethodDto(
+    val id: String,
+    @SerialName("display_name") val displayName: String,
+    val description: String = "",
+    @SerialName("processing_time") val processingTime: String = "1-3 business days",
+    val currency: String = "USD",
+    val enabled: Boolean = true,
+    @SerialName("flat_fee_cents") val flatFeeCents: Long = 0L,
+    @SerialName("under_threshold_cents") val underThresholdCents: Long = 0L,
+    @SerialName("under_threshold_fee_cents") val underThresholdFeeCents: Long = 0L,
+    @SerialName("min_withdrawal_cents") val minWithdrawalCents: Long = 500L,
+    @SerialName("max_withdrawal_cents") val maxWithdrawalCents: Long = 50000L,
+    @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("icon_key") val iconKey: String = "bank",
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
+data class DeviceTokenDto(
+    val id: String? = null,
+    @SerialName("user_id") val userId: String,
+    val token: String,
+    val platform: String = "ANDROID",
+    @SerialName("app_version") val appVersion: String = "1.1.0",
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("last_seen_at") val lastSeenAt: String = "",
+)
+
+@Serializable
+data class NotificationDeliveryDto(
+    val id: String? = null,
+    @SerialName("campaign_id") val campaignId: String? = null,
+    @SerialName("user_id") val userId: String,
+    @SerialName("token_id") val tokenId: String? = null,
+    val status: String,
+    @SerialName("error_code") val errorCode: String? = null,
+    @SerialName("error_message") val errorMessage: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class SupportAttachmentDto(
+    val id: String? = null,
+    @SerialName("ticket_id") val ticketId: String,
+    @SerialName("user_id") val userId: String,
+    @SerialName("storage_path") val storagePath: String,
+    @SerialName("file_name") val fileName: String,
+    @SerialName("mime_type") val mimeType: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class AccountDeletionRequestDto(
+    val id: String? = null,
+    @SerialName("user_id") val userId: String? = null,
+    val status: String = "REQUESTED",
+    val reason: String = "",
+    @SerialName("error_message") val errorMessage: String? = null,
+    @SerialName("requested_at") val requestedAt: String = "",
+    @SerialName("completed_at") val completedAt: String? = null,
+)
+

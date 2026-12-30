@@ -47,18 +47,39 @@ jobs:
           if [ -n "${SDKMANAGER}" ]; then
             # Accept SDK licenses (ignore only SIGPIPE from `yes` when sdkmanager exits cleanly)
             { yes || true; } | "${SDKMANAGER}" --licenses >/dev/null
-            "${SDKMANAGER}" --install "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0"
+
+            AVAILABLE_PKGS="$(mktemp)"
+            trap 'rm -f "${AVAILABLE_PKGS}"' EXIT
+            "${SDKMANAGER}" --list > "${AVAILABLE_PKGS}"
+
+            API37_PKG=""
+            if grep -qE "^[[:space:]]*platforms;android-37\.0([[:space:]]|$)" "${AVAILABLE_PKGS}"; then
+              API37_PKG="platforms;android-37.0"
+            elif grep -qE "^[[:space:]]*platforms;android-37([[:space:]]|$)" "${AVAILABLE_PKGS}"; then
+              API37_PKG="platforms;android-37"
+            else
+              echo "::error::Neither platforms;android-37.0 nor platforms;android-37 is available in sdkmanager."
+              exit 1
+            fi
+
+            BUILD_TOOLS_PKG="$(grep -oE "build-tools;37\.[0-9]+\.[0-9]+" "${AVAILABLE_PKGS}" | sort -V | tail -n 1 || true)"
+            if [ -z "${BUILD_TOOLS_PKG}" ]; then
+              BUILD_TOOLS_PKG="build-tools;36.0.0"
+            fi
+
+            echo "Installing SDK packages: platform-tools platforms;android-36 ${API37_PKG} ${BUILD_TOOLS_PKG}"
+            "${SDKMANAGER}" --install "platform-tools" "platforms;android-36" "${API37_PKG}" "${BUILD_TOOLS_PKG}"
           fi
 
           # Explicitly fail if required SDK platforms for compileSdk 37 / Robolectric SDK 36 are absent
-          for required_dir in \
-            "${SDK_ROOT}/platforms/android-36" \
-            "${SDK_ROOT}/platforms/android-37"; do
-            if [ ! -d "${required_dir}" ]; then
-              echo "::error::Required Android SDK platform missing: ${required_dir}"
-              exit 1
-            fi
-          done
+          if [ ! -d "${SDK_ROOT}/platforms/android-36" ]; then
+            echo "::error::Required Android SDK platform missing: ${SDK_ROOT}/platforms/android-36"
+            exit 1
+          fi
+          if [ ! -d "${SDK_ROOT}/platforms/android-37.0" ] && [ ! -d "${SDK_ROOT}/platforms/android-37" ]; then
+            echo "::error::Required Android API 37 SDK platform missing (checked android-37.0 and android-37 under ${SDK_ROOT}/platforms)"
+            exit 1
+          fi
           if [ ! -d "${SDK_ROOT}/build-tools" ] || [ -z "$(ls -A "${SDK_ROOT}/build-tools")" ]; then
             echo "::error::No Android build-tools installed under ${SDK_ROOT}/build-tools"
             exit 1

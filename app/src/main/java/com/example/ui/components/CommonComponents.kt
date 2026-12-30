@@ -681,7 +681,7 @@ fun TaskThumbnail(
 }
 
 @Composable
-fun PrototypeBanner(
+fun InfoNoticeBanner(
     text: String = "Account data syncs securely with Amberly backend services",
     modifier: Modifier = Modifier,
 ) {

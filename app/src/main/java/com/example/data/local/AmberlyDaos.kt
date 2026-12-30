@@ -146,3 +146,42 @@ interface RedemptionDao {
     @Query("DELETE FROM redemptions")
     suspend fun deleteAll()
 }
+
+@Dao
+interface PendingOperationDao {
+    @Query("SELECT * FROM pending_operations ORDER BY createdAtMillis DESC")
+    fun observeAll(): Flow<List<PendingOperationEntity>>
+
+    @Query("SELECT * FROM pending_operations WHERE userId = :userId ORDER BY createdAtMillis DESC")
+    fun observeByUser(userId: String): Flow<List<PendingOperationEntity>>
+
+    @Query("SELECT * FROM pending_operations WHERE idempotencyKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): PendingOperationEntity?
+
+    @Query(
+        "SELECT * FROM pending_operations " +
+            "WHERE userId = :userId AND operationType = :operationType AND targetId = :targetId " +
+            "ORDER BY createdAtMillis DESC LIMIT 1"
+    )
+    suspend fun findLatestForTarget(userId: String, operationType: String, targetId: String): PendingOperationEntity?
+
+    @Query("SELECT * FROM pending_operations WHERE userId = :userId ORDER BY createdAtMillis DESC")
+    suspend fun listByUser(userId: String): List<PendingOperationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PendingOperationEntity)
+
+    @Query(
+        "UPDATE pending_operations " +
+            "SET status = :status, errorMessage = :errorMessage, lastCheckedAtMillis = :checkedAtMillis " +
+            "WHERE idempotencyKey = :key"
+    )
+    suspend fun updateStatus(key: String, status: String, errorMessage: String?, checkedAtMillis: Long)
+
+    @Query("DELETE FROM pending_operations WHERE idempotencyKey = :key")
+    suspend fun deleteByKey(key: String)
+
+    @Query("DELETE FROM pending_operations")
+    suspend fun deleteAll()
+}
+

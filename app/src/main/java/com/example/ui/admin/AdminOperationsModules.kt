@@ -69,7 +69,7 @@ internal fun AdminWalletModule(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { AdminSimulatedNotice() }
+        item { AdminLedgerNotice() }
         if (access.hasPermission(AdminPermission.WITHDRAWALS_REVIEW)) {
             item {
                 PrimaryButton(
@@ -88,7 +88,7 @@ internal fun AdminWalletModule(
                 EmptyStateView(
                     icon = Icons.Outlined.AccountBalanceWallet,
                     title = "No withdrawal requests",
-                    message = "Simulated member payout requests will appear here for staff review.",
+                    message = "Member payout requests will appear here for staff review.",
                 )
             }
         }
@@ -103,9 +103,12 @@ internal fun AdminWalletModule(
                         )
                     }
                     StatusBadge(
-                        label = req.status,
+                        label = when (req.status) {
+                            "APPROVED_SIMULATED" -> "Approved (Internal)"
+                            else -> req.status
+                        },
                         tone = when (req.status) {
-                            "APPROVED_SIMULATED" -> BadgeTone.SUCCESS
+                            "APPROVED_SIMULATED", "APPROVED" -> BadgeTone.SUCCESS
                             "PENDING" -> BadgeTone.WARNING
                             else -> BadgeTone.ERROR
                         },

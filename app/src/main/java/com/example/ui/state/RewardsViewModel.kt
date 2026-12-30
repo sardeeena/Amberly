@@ -22,7 +22,9 @@ import com.example.data.UserProfile
 import com.example.data.WalletTransaction
 import com.example.data.WithdrawalState
 import com.example.data.local.AmberlyRepository
+import com.example.data.local.PendingOperationEntity
 import com.example.data.local.PersistedSurveyDraft
+import com.example.data.remote.AccountDeletionRequestDto
 import com.example.data.remote.CloudSyncStatus
 import com.example.data.remote.PlatformSettingsDto
 import com.example.data.remote.SupportTicketDto
@@ -52,7 +54,11 @@ data class RewardsUiState(
     val milestones: List<RewardMilestone> = AppCatalogDefaults.milestones,
     val transactions: List<WalletTransaction> = emptyList(),
     val redemptions: List<RewardRedemptionRecord> = emptyList(),
-    val paymentMethods: List<PaymentMethod> = AppCatalogDefaults.paymentMethods,
+    val paymentMethods: List<PaymentMethod> = emptyList(),
+    val paymentMethodsError: String? = null,
+    val pendingOperations: List<PendingOperationEntity> = emptyList(),
+    val syncWarnings: List<String> = emptyList(),
+    val latestDeletionRequest: AccountDeletionRequestDto? = null,
     val notifications: List<AppNotification> = emptyList(),
     val surveyDrafts: Map<String, PersistedSurveyDraft> = emptyMap(),
     val supportTickets: List<SupportTicketDto> = emptyList(),
@@ -75,7 +81,7 @@ data class RewardsUiState(
     // Notifications filters
     val selectedNotificationCategory: NotificationCategory = NotificationCategory.ALL,
     // Withdrawal flow
-    val selectedPaymentMethodId: String = AppCatalogDefaults.paymentMethods.first().id,
+    val selectedPaymentMethodId: String = "",
     val withdrawalAmountInput: String = "15.00",
     val withdrawalState: WithdrawalState = WithdrawalState.Idle,
     val isWithdrawalInFlight: Boolean = false,
@@ -92,8 +98,11 @@ data class RewardsUiState(
     val nextMilestone: RewardMilestone
         get() = milestones.firstOrNull { ledger.availablePoints < it.targetPoints } ?: milestones.last()
 
-    val selectedPaymentMethod: PaymentMethod
-        get() = paymentMethods.firstOrNull { it.id == selectedPaymentMethodId } ?: paymentMethods.first()
+    val selectedPaymentMethod: PaymentMethod?
+        get() = paymentMethods.firstOrNull { it.id == selectedPaymentMethodId } ?: paymentMethods.firstOrNull()
+
+    val hasPendingReconciliation: Boolean
+        get() = pendingOperations.isNotEmpty()
 
     val isAccountRestricted: Boolean
         get() = accountStatus != "ACTIVE"
@@ -193,6 +202,21 @@ class RewardsViewModel(
             flowOf(emptyList())
         }
 
+    private val cloudExtraFlow =
+        if (isCloudMode && syncingRepo != null) {
+            combine(
+                syncingRepo.paymentMethodsFlow,
+                syncingRepo.paymentMethodsErrorFlow,
+                syncingRepo.pendingOperationsFlow,
+                syncingRepo.syncWarningsFlow,
+                syncingRepo.latestDeletionRequestFlow,
+            ) { methods, methodsErr, pendingOps, warnings, deletionReq ->
+                CloudExtras(methods, methodsErr, pendingOps, warnings, deletionReq)
+            }
+        } else {
+            flowOf(CloudExtras(AppCatalogDefaults.paymentMethods, null, emptyList(), emptyList(), null))
+        }
+
     private val cloudMetaFlow =
         if (isCloudMode && syncingRepo != null) {
             combine(
@@ -233,7 +257,8 @@ class RewardsViewModel(
         },
         rewardsCatalogFlow,
         cloudMetaFlow,
-    ) { dbPart, uiPart, catalogRewards, cloudMeta ->
+        cloudExtraFlow,
+    ) { dbPart, uiPart, catalogRewards, cloudMeta, extras ->
         val (wallet, tasks, transactions, redemptions) = dbPart
         val (drafts, notifications, settings, ui) = uiPart
         val (platformSettings, accountStatus, supportTickets, syncStatus) = cloudMeta
@@ -263,21 +288,15 @@ class RewardsViewModel(
             else -> AppCatalogDefaults.guestProfile
         }
 
-        val dynamicPaymentMethods = AppCatalogDefaults.paymentMethods.map { pm ->
-            if (pm.id == "pm_bank") {
-                pm.copy(
-                    minWithdrawalCents = maxOf(pm.minWithdrawalCents, platformSettings.minWithdrawalCents),
-                    maxWithdrawalCents = minOf(pm.maxWithdrawalCents, platformSettings.maxWithdrawalCents),
-                    underThresholdCents = platformSettings.bankFeeThresholdCents,
-                    underThresholdFeeCents = platformSettings.bankUnderThresholdFeeCents,
-                )
-            } else {
-                pm.copy(
-                    minWithdrawalCents = maxOf(pm.minWithdrawalCents, platformSettings.minWithdrawalCents),
-                    maxWithdrawalCents = minOf(pm.maxWithdrawalCents, platformSettings.maxWithdrawalCents),
-                )
-            }
+        val dynamicPaymentMethods = extras.paymentMethods.filter { it.enabled }.map { pm ->
+            pm.copy(
+                minWithdrawalCents = maxOf(pm.minWithdrawalCents, platformSettings.minWithdrawalCents),
+                maxWithdrawalCents = minOf(pm.maxWithdrawalCents, platformSettings.maxWithdrawalCents),
+            )
         }
+        val effectiveMethodId = dynamicPaymentMethods
+            .firstOrNull { it.id == ui.selectedPaymentMethodId }?.id
+            ?: dynamicPaymentMethods.firstOrNull()?.id.orEmpty()
 
         RewardsUiState(
             user = baseUser.copy(
@@ -292,6 +311,10 @@ class RewardsViewModel(
             transactions = transactions,
             redemptions = redemptions,
             paymentMethods = dynamicPaymentMethods,
+            paymentMethodsError = extras.paymentMethodsError,
+            pendingOperations = extras.pendingOperations,
+            syncWarnings = extras.syncWarnings,
+            latestDeletionRequest = extras.latestDeletionRequest,
             notifications = notifications,
             surveyDrafts = drafts,
             supportTickets = supportTickets,
@@ -309,7 +332,7 @@ class RewardsViewModel(
             selectedRewardCategory = ui.selectedRewardCategory,
             selectedTransactionType = ui.selectedTransactionType,
             selectedNotificationCategory = ui.selectedNotificationCategory,
-            selectedPaymentMethodId = ui.selectedPaymentMethodId,
+            selectedPaymentMethodId = effectiveMethodId,
             withdrawalAmountInput = ui.withdrawalAmountInput,
             withdrawalState = ui.withdrawalState,
             isWithdrawalInFlight = ui.isWithdrawalInFlight,
@@ -373,6 +396,69 @@ class RewardsViewModel(
 
     fun bindAuthenticatedUser(access: AccessContext?) {
         transient.update { it.copy(authenticatedAccess = access) }
+        if (access != null && isCloudMode && syncingRepo != null) {
+            viewModelScope.launch {
+                val pendingWd = syncingRepo.getActivePendingWithdrawal(access.userId)
+                if (pendingWd != null) {
+                    activeWithdrawalKey = pendingWd.idempotencyKey
+                    val amountEditable = if (pendingWd.amountCents > 0L) {
+                        FinancialCalculator.centsToEditableUsd(pendingWd.amountCents)
+                    } else {
+                        transient.value.withdrawalAmountInput
+                    }
+                    transient.update {
+                        it.copy(
+                            selectedPaymentMethodId = pendingWd.methodId ?: it.selectedPaymentMethodId,
+                            withdrawalAmountInput = amountEditable,
+                            withdrawalState = WithdrawalState.PendingReconciliation(
+                                message = pendingWd.errorMessage
+                                    ?: "A previous withdrawal request is awaiting server confirmation. Refresh & reconcile before submitting again.",
+                                idempotencyKey = pendingWd.idempotencyKey,
+                                methodId = pendingWd.methodId ?: pendingWd.targetId,
+                                amountInput = amountEditable,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun reconcilePendingOperations() {
+        val repo = syncingRepo ?: return
+        if (!isCloudMode) return
+        viewModelScope.launch {
+            transient.update { it.copy(isWithdrawalInFlight = true) }
+            try {
+                val result = repo.reconcilePendingOperations()
+                result.onSuccess { resolved ->
+                    val stillPending = repo.getActivePendingWithdrawal()
+                    if (stillPending == null) {
+                        activeWithdrawalKey = null
+                        transient.update {
+                            it.copy(
+                                withdrawalState = if (it.withdrawalState is WithdrawalState.PendingReconciliation) {
+                                    WithdrawalState.Idle
+                                } else {
+                                    it.withdrawalState
+                                },
+                                snackbarMessage = if (resolved > 0) {
+                                    "Reconciled $resolved pending operation(s) with server."
+                                } else {
+                                    "Wallet refreshed from server."
+                                },
+                            )
+                        }
+                    } else {
+                        showMessage("A withdrawal operation is still awaiting server confirmation.")
+                    }
+                }.onFailure { err ->
+                    showMessage("Reconciliation failed: ${err.message ?: "Check connection and retry."}")
+                }
+            } finally {
+                transient.update { it.copy(isWithdrawalInFlight = false) }
+            }
+        }
     }
 
     fun clearUserSessionState() {
@@ -544,7 +630,16 @@ class RewardsViewModel(
     fun requestWithdrawalReview() {
         if (transient.value.isWithdrawalInFlight) return
         val snapshot = uiState.value
-        val method = snapshot.selectedPaymentMethod
+        val method = snapshot.selectedPaymentMethod ?: run {
+            transient.update {
+                it.copy(
+                    withdrawalState = WithdrawalState.InvalidAmount(
+                        snapshot.paymentMethodsError ?: "No payment methods are currently enabled.",
+                    ),
+                )
+            }
+            return
+        }
         when (val validation = FinancialCalculator.validateWithdrawal(
             rawAmountInput = snapshot.withdrawalAmountInput,
             method = method,
@@ -586,14 +681,19 @@ class RewardsViewModel(
         }
     }
 
-    fun confirmWithdrawal(simulateFailure: Boolean = false) {
+    fun confirmWithdrawal() {
         if (transient.value.isWithdrawalInFlight) return
-        if (isCloudMode && simulateFailure) {
-            showMessage("Failure simulation is disabled in production cloud mode.")
+        val snapshot = uiState.value
+        val method = snapshot.selectedPaymentMethod ?: run {
+            transient.update {
+                it.copy(
+                    withdrawalState = WithdrawalState.InvalidAmount(
+                        snapshot.paymentMethodsError ?: "No payment methods are currently enabled.",
+                    ),
+                )
+            }
             return
         }
-        val snapshot = uiState.value
-        val method = snapshot.selectedPaymentMethod
         val amountInput = snapshot.withdrawalAmountInput
         val idempotencyKey = activeWithdrawalKey ?: "wd_${UUID.randomUUID()}"
         activeWithdrawalKey = idempotencyKey
@@ -612,18 +712,17 @@ class RewardsViewModel(
                         method = method,
                         rawAmountInput = amountInput,
                         idempotencyKey = idempotencyKey,
-                        simulateFailure = simulateFailure,
                     )
                 ) {
                     is LedgerOperationResult.Success -> {
                         val exec = result.value
                         activeWithdrawalKey = null
-                        if (exec.simulatedFailure) {
+                        if (exec.rejectedByServer) {
                             transient.update {
                                 it.copy(
                                     isWithdrawalInFlight = false,
                                     withdrawalState = WithdrawalState.Failed(
-                                        reason = "Simulated payout failure (${exec.referenceCode}). No available cash or fee was deducted.",
+                                        reason = "Withdrawal request ${exec.referenceCode} was rejected by the server. No cash or fee was deducted.",
                                         methodId = method.id,
                                         amountInput = amountInput,
                                     ),
@@ -644,14 +743,17 @@ class RewardsViewModel(
                         }
                     }
                     is LedgerOperationResult.DuplicateIgnored -> {
+                        activeWithdrawalKey = null
                         transient.update {
                             it.copy(
                                 isWithdrawalInFlight = false,
+                                withdrawalState = WithdrawalState.Idle,
                                 snackbarMessage = result.reason,
                             )
                         }
                     }
                     is LedgerOperationResult.InsufficientBalance -> {
+                        activeWithdrawalKey = null
                         transient.update {
                             it.copy(
                                 isWithdrawalInFlight = false,
@@ -664,6 +766,7 @@ class RewardsViewModel(
                         }
                     }
                     is LedgerOperationResult.ValidationFailed -> {
+                        activeWithdrawalKey = null
                         transient.update {
                             it.copy(
                                 isWithdrawalInFlight = false,
@@ -672,11 +775,18 @@ class RewardsViewModel(
                         }
                     }
                     is LedgerOperationResult.PendingReconciliation -> {
+                        val pendingKey = result.idempotencyKey ?: idempotencyKey
+                        activeWithdrawalKey = pendingKey
                         transient.update {
                             it.copy(
                                 isWithdrawalInFlight = false,
                                 snackbarMessage = result.message,
-                                withdrawalState = WithdrawalState.InvalidAmount(result.message),
+                                withdrawalState = WithdrawalState.PendingReconciliation(
+                                    message = result.message,
+                                    idempotencyKey = pendingKey,
+                                    methodId = method.id,
+                                    amountInput = amountInput,
+                                ),
                             )
                         }
                     }
@@ -688,12 +798,22 @@ class RewardsViewModel(
     }
 
     fun retryWithdrawal() {
+        val currentState = transient.value.withdrawalState
+        if (currentState is WithdrawalState.PendingReconciliation) {
+            // Preserve the idempotency key and reconcile first before allowing a fresh request.
+            reconcilePendingOperations()
+            return
+        }
         activeWithdrawalKey = null
         transient.update { it.copy(withdrawalState = WithdrawalState.Idle) }
     }
 
     fun resetWithdrawalState() {
         if (transient.value.isWithdrawalInFlight) return
+        if (transient.value.withdrawalState is WithdrawalState.PendingReconciliation) {
+            reconcilePendingOperations()
+            return
+        }
         activeWithdrawalKey = null
         transient.update { it.copy(withdrawalState = WithdrawalState.Idle) }
     }
@@ -744,6 +864,13 @@ class RewardsViewModel(
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class CloudExtras(
+        val paymentMethods: List<PaymentMethod>,
+        val paymentMethodsError: String?,
+        val pendingOperations: List<PendingOperationEntity>,
+        val syncWarnings: List<String>,
+        val latestDeletionRequest: AccountDeletionRequestDto?,
+    )
 
     class Factory(
         private val repository: AmberlyRepository,
