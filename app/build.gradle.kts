@@ -81,6 +81,45 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+val validateReleaseSupabaseConfig by tasks.registering {
+  group = "verification"
+  description = "Fails release packaging if BuildConfig contains placeholder, invalid, or secret Supabase values."
+  val buildConfigFile = layout.buildDirectory.file("generated/source/buildConfig/release/com/example/BuildConfig.java")
+  dependsOn("generateReleaseBuildConfig")
+  inputs.file(buildConfigFile)
+  doLast {
+    val file = buildConfigFile.get().asFile
+    if (!file.exists()) {
+      throw GradleException("Release BuildConfig not found at ${file.absolutePath}.")
+    }
+    val content = file.readText()
+    fun extract(name: String): String {
+      val regex = Regex("""public static final String $name\s*=\s*"([^"]*)";""")
+      return regex.find(content)?.groupValues?.get(1)?.trim().orEmpty()
+    }
+    val url = extract("SUPABASE_URL")
+    val key = extract("SUPABASE_PUBLISHABLE_KEY")
+    val errors = mutableListOf<String>()
+    if (url.isBlank() || url.startsWith("MY_") || url.contains("placeholder", ignoreCase = true) || !url.startsWith("https://")) {
+      errors += "SUPABASE_URL is missing, a placeholder, or not HTTPS (length=${url.length})."
+    }
+    if (key.isBlank() || key.startsWith("MY_")) {
+      errors += "SUPABASE_PUBLISHABLE_KEY is missing or still a placeholder (length=${key.length})."
+    } else if (key.startsWith("sb_secret_", ignoreCase = true) || key.contains("service_role", ignoreCase = true)) {
+      errors += "SUPABASE_PUBLISHABLE_KEY contains a forbidden secret/service_role marker."
+    } else if (!key.startsWith("sb_publishable_") || key.length < 24) {
+      errors += "SUPABASE_PUBLISHABLE_KEY does not match expected modern sb_publishable_ format (length=${key.length})."
+    }
+    if (errors.isNotEmpty()) {
+      throw GradleException("Release Supabase configuration validation failed:\n - " + errors.joinToString("\n - "))
+    }
+  }
+}
+
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+  dependsOn(validateReleaseSupabaseConfig)
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

@@ -7,7 +7,7 @@
         <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
-        <!-- Allow only non-sensitive prototype preferences during direct device-to-device transfer -->
+        <!-- Allow only non-sensitive app preferences during direct device-to-device transfer -->
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
     </device-transfer>

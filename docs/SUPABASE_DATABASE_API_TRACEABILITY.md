@@ -11,8 +11,9 @@ Existing migrations (`000100`–`000600`) are untouched:
 - `20261229000500_amberly_support_ticket_rpc.sql`
 - `20261229000600_amberly_production_hardening.sql`
 
-New sequential migration (**not yet deployed to production**):
+New sequential migrations (**not yet deployed to production**):
 - `20261230000700_amberly_production_completion.sql`
+- `20261230000800_amberly_security_and_deletion_fixes.sql` (`ON DELETE SET NULL` + anonymization-only immutable guards for `wallet_ledger_entries` & `audit_logs`, `register_device_token` RPC, and hardened `request_withdrawal_atomic` lock order & idempotency ownership check)
 
 ## 2. Tables Added in `20261230000700`
 | Table | RLS Policies | Android / Server Consumers |

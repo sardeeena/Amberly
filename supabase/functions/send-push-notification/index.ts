@@ -139,11 +139,35 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "Invalid JSON body." }, 400);
   }
 
-  const title = (body.title ?? "").trim();
-  const messageBody = (body.body ?? "").trim();
+  const allowedCategories = new Set([
+    "REWARDS",
+    "TASKS",
+    "OFFERS",
+    "WITHDRAWALS",
+    "PAYOUTS",
+    "ACCOUNT",
+    "ACHIEVEMENTS",
+    "SUPPORT",
+  ]);
+  const allowedRoutes = new Set([
+    "home",
+    "tasks",
+    "rewards",
+    "wallet",
+    "notifications",
+    "help_support",
+    "withdraw",
+  ]);
+
+  const title = (body.title ?? "").trim().slice(0, 120);
+  const messageBody = (body.body ?? "").trim().slice(0, 500);
   if (!title || !messageBody) {
     return jsonResponse({ error: "Both title and body are required." }, 400);
   }
+  const normalizedCategory = (body.category ?? "OFFERS").trim().toUpperCase();
+  const category = allowedCategories.has(normalizedCategory) ? normalizedCategory : "OFFERS";
+  const normalizedRoute = (body.route ?? "notifications").trim().toLowerCase();
+  const route = allowedRoutes.has(normalizedRoute) ? normalizedRoute : "notifications";
 
   const adminClient = createClient(supabaseUrl, serviceKey);
   let tokenQuery = adminClient
@@ -169,6 +193,7 @@ Deno.serve(async (req: Request) => {
   let sent = 0;
   let failed = 0;
   let deactivated = 0;
+  let deliveryLogErrors = 0;
 
   for (const row of tokens) {
     const res = await fetch(fcmUrl, {
@@ -181,22 +206,20 @@ Deno.serve(async (req: Request) => {
         message: {
           token: row.token,
           notification: { title, body: messageBody },
-          data: {
-            category: body.category ?? "OFFERS",
-            route: body.route ?? "notifications",
-          },
+          data: { category, route },
         },
       }),
     });
 
     if (res.ok) {
       sent++;
-      await adminClient.from("notification_deliveries").insert({
+      const { error: logErr } = await adminClient.from("notification_deliveries").insert({
         campaign_id: body.campaign_id ?? null,
         user_id: row.user_id,
         token_id: row.id,
         status: "SENT",
       });
+      if (logErr) deliveryLogErrors++;
     } else {
       const errText = await res.text();
       const isInvalidToken =
@@ -207,7 +230,7 @@ Deno.serve(async (req: Request) => {
       } else {
         failed++;
       }
-      await adminClient.from("notification_deliveries").insert({
+      const { error: logErr } = await adminClient.from("notification_deliveries").insert({
         campaign_id: body.campaign_id ?? null,
         user_id: row.user_id,
         token_id: row.id,
@@ -215,8 +238,15 @@ Deno.serve(async (req: Request) => {
         error_code: String(res.status),
         error_message: errText.slice(0, 500),
       });
+      if (logErr) deliveryLogErrors++;
     }
   }
 
-  return jsonResponse({ sent, failed, deactivated, total: tokens.length });
+  return jsonResponse({
+    sent,
+    failed,
+    deactivated,
+    delivery_log_errors: deliveryLogErrors,
+    total: tokens.length,
+  });
 });

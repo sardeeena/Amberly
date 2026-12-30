@@ -5,14 +5,15 @@ Debug builds already receive `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` (`sb_
 
 - **`apikey` header:** Uses the modern publishable key (`sb_publishable_...`).
 - **`Authorization` header:** Uses the signed-in user's JWT (`Bearer <access_token>`).
-- **Release builds:** Currently build with placeholder `BuildConfig` values (`MY_SUPABASE_URL`, `MY_SUPABASE_PUBLISHABLE_KEY`) because `.env` / `.env.local` is not present on disk in this workspace. Provide release values via your CI/build secrets before shipping a release artifact.
+- **Release builds:** `app/build.gradle.kts` includes `validateReleaseSupabaseConfig` (attached to `assembleRelease` and `bundleRelease`), which blocks placeholder, non-HTTPS, or secret/service-role values with redacted diagnostics. Provide real `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` via `.env` / CI secrets before building release APKs/AABs.
 
-## 2. Applying the New SQL Migration (Manual / Approved Release Step)
+## 2. Applying the New SQL Migrations (Manual / Approved Release Step)
 Do **not** run production migrations automatically from untrusted environments. Review and apply in sequential order using the Supabase CLI or SQL Editor:
 1. Verify migrations `20261229000100` through `20261229000600` are applied.
 2. Apply `supabase/migrations/20261230000700_amberly_production_completion.sql`.
-3. Confirm tables exist: `payment_methods`, `device_tokens`, `notification_deliveries`, `support_attachments`, `account_deletion_requests`, `retained_financial_records`.
-4. Confirm `platform_settings.real_payments_enabled` remains `false`.
+3. Apply `supabase/migrations/20261230000800_amberly_security_and_deletion_fixes.sql` (fixes account deletion immutable-trigger deadlock, adds `register_device_token` RPC, and hardens `request_withdrawal_atomic` ownership/locking).
+4. Confirm tables exist: `payment_methods`, `device_tokens`, `notification_deliveries`, `support_attachments`, `account_deletion_requests`, `retained_financial_records`.
+5. Confirm `platform_settings.real_payments_enabled` remains `false`.
 
 ## 3. Deploying Edge Functions
 `supabase/config.toml` enables `verify_jwt = true` for both new functions:

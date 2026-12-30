@@ -15,13 +15,15 @@
   - Enforces explicit API 33+ `POST_NOTIFICATIONS` permission check and catches `SecurityException` before `NotificationManagerCompat.notify(...)`.
   - Saves last token in `SharedPreferences` (`amberly_push_prefs`) and deactivates it in Supabase on logout via `deactivateTokenOnLogout(...)`.
 - **`AmberlyMessagingService` (`app/src/main/java/com/example/data/push/AmberlyMessagingService.kt`):**
-  - Handles `onNewToken` by persisting locally and upserting into `public.device_tokens` via `SupabaseAmberlyRemoteDataSource.upsertDeviceToken(...)` when signed in.
+  - Handles `onNewToken` by persisting locally and calling `register_device_token` RPC via `SupabaseAmberlyRemoteDataSource.upsertDeviceToken(...)` when signed in (safe for shared-device account switches).
   - Handles `onMessageReceived` by routing notifications to the mapped channel with deep-link payload.
+- **`MainActivity`:** Routes `EXTRA_NOTIFICATION_ROUTE` from both `onCreate` and `onNewIntent` (warm-start `singleTop`) and clears it after navigation.
 - **`SettingsScreen`:** Provides API 33+ Compose runtime `POST_NOTIFICATIONS` permission launcher and displays honest FCM configuration / sync status.
 
 ## 3. Server-Side Schema & Edge Function
 - Migration `20261230000700`: creates `public.device_tokens` (owner-scoped RLS) and `public.notification_deliveries` (staff-read RLS).
-- Edge Function `supabase/functions/send-push-notification/index.ts` (`verify_jwt = true`): sends via FCM HTTP v1 using server-only credentials, records delivery status in `notification_deliveries`, and deactivates invalid/unregistered tokens.
+- Migration `20261230000800`: adds `public.register_device_token(...)` `SECURITY DEFINER` RPC for conflict-free shared-device account switching.
+- Edge Function `supabase/functions/send-push-notification/index.ts` (`verify_jwt = true`): enforces `CAMPAIGNS_MANAGE`, validates category/route/length allowlists, sends via FCM HTTP v1 using server-only credentials, logs delivery errors explicitly (`delivery_log_errors`), and deactivates invalid/unregistered tokens.
 
 ## 4. Current Status & Blockers
 - `app/google-services.json` is **not** present in this workspace (`missingGoogleServicesStrategy = WARN`), so Android FCM token generation cannot run here.

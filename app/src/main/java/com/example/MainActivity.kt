@@ -73,6 +73,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var authRepositoryRef: SupabaseAuthRepository? = null
+    private val pendingNotificationRoute = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,6 +81,7 @@ class MainActivity : ComponentActivity() {
         val supabaseClient = SupabaseClientProvider.getOrNull()
         val authRepository = SupabaseAuthRepository(supabaseClient)
         authRepositoryRef = authRepository
+        pendingNotificationRoute.value = intent?.getStringExtra(PushNotificationManager.EXTRA_NOTIFICATION_ROUTE)
         handleIncomingAuthIntent(intent, supabaseClient, authRepository)
 
         setContent {
@@ -107,7 +109,8 @@ class MainActivity : ComponentActivity() {
                 authRepository = authRepository,
                 adminRepository = adminRepository,
                 storageRepository = storageRepository,
-                initialNotificationRoute = intent?.getStringExtra(PushNotificationManager.EXTRA_NOTIFICATION_ROUTE),
+                initialNotificationRoute = pendingNotificationRoute.value,
+                onNotificationRouteHandled = { pendingNotificationRoute.value = null },
             )
         }
     }
@@ -115,6 +118,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val notificationRoute = intent.getStringExtra(PushNotificationManager.EXTRA_NOTIFICATION_ROUTE)
+        if (!notificationRoute.isNullOrBlank()) {
+            pendingNotificationRoute.value = notificationRoute
+        }
         val supabaseClient = SupabaseClientProvider.getOrNull()
         authRepositoryRef?.let { handleIncomingAuthIntent(intent, supabaseClient, it) }
     }
@@ -143,6 +150,7 @@ fun AmberlyApp(
     adminRepository: AdminRepository? = null,
     storageRepository: SupabaseStorageRepository? = null,
     initialNotificationRoute: String? = null,
+    onNotificationRouteHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current.applicationContext
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -309,6 +317,7 @@ fun AmberlyApp(
                                 launchSingleTop = true
                             }
                         }
+                        onNotificationRouteHandled()
                     }
                 }
 

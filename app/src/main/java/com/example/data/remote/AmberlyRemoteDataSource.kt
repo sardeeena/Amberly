@@ -558,8 +558,11 @@ class SupabaseAmberlyRemoteDataSource(
         functionName: String,
         payload: JsonObject,
     ): JsonObject {
-        val baseUrl = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
-        val publishableKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
+        require(SupabaseConfig.isConfigured) {
+            "Supabase is not configured. Missing valid SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY."
+        }
+        val baseUrl = SupabaseConfig.url.trimEnd('/')
+        val publishableKey = SupabaseConfig.publishableKey
         val accessToken = currentAccessToken()
             ?: error("Sign in required before calling $functionName.")
         val response = httpClient.post("$baseUrl/functions/v1/$functionName") {
@@ -576,17 +579,14 @@ class SupabaseAmberlyRemoteDataSource(
     }
 
     override suspend fun upsertDeviceToken(userId: String, token: String, appVersion: String) {
-        client.postgrest.from("device_tokens").upsert(
-            buildJsonObject {
-                put("user_id", userId)
-                put("token", token)
-                put("platform", "ANDROID")
-                put("app_version", appVersion)
-                put("is_active", true)
+        client.postgrest.rpc(
+            function = "register_device_token",
+            parameters = buildJsonObject {
+                put("p_token", token)
+                put("p_platform", "ANDROID")
+                put("p_app_version", appVersion)
             },
-        ) {
-            onConflict = "token"
-        }
+        )
     }
 
     override suspend fun deactivateDeviceToken(userId: String, token: String?) {
