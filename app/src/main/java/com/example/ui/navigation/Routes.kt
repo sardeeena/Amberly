@@ -14,6 +14,13 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.ui.graphics.vector.ImageVector
 
 object AppRoutes {
+    const val SPLASH = "splash"
+    const val BACKEND_ERROR = "backend_error"
+    const val LOGIN = "login"
+    const val REGISTER = "register"
+    const val FORGOT_PASSWORD = "forgot_password"
+    const val RESET_PASSWORD = "reset_password"
+
     const val HOME = "home"
     const val TASKS = "tasks"
     const val REWARDS = "rewards"

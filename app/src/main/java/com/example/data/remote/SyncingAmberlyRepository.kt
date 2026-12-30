@@ -69,7 +69,7 @@ sealed interface CloudSyncStatus {
  * Dual-mode repository with strict cloud/local separation:
  * - When Supabase is NOT configured (`remote == null`): explicit offline local Room + DataStore mode.
  * - When Supabase IS configured (`remote != null`): Supabase is the sole source of truth.
- *   * Never seeds or displays demo user "Layla Mansour", fake balances, fake transactions, or mock rewards.
+ *   * Never seeds or displays demo users, fake balances, fake transactions, or mock rewards.
  *   * Hydrates real published tasks, surveys, survey_questions, rewards_catalog, platform_settings,
  *     wallet, ledger, redemptions, notifications, and support tickets from Supabase.
  *   * Financial RPCs (`complete_task_atomic`, `submit_survey_atomic`, `redeem_reward_atomic`,
@@ -564,7 +564,7 @@ class SyncingAmberlyRepository internal constructor(
     }
 
     override suspend fun ensureSeeded() {
-        // In cloud mode, NEVER seed demo Layla Mansour balances/tasks/notifications.
+        // Never seed demo balances, tasks, or notifications.
         if (remote != null) return
         local.ensureSeeded()
     }

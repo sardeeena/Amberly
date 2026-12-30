@@ -15,11 +15,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.NorthEast
-import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Stars
-import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -133,7 +133,7 @@ fun WalletScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.TrendingUp,
+                                imageVector = Icons.AutoMirrored.Outlined.TrendingUp,
                                 contentDescription = null,
                                 tint = ext.success,
                                 modifier = Modifier.size(22.dp),
@@ -173,7 +173,7 @@ fun WalletScreen(
                     label = "Lifetime earnings",
                     amount = CurrencyFormatter.formatCents(ledger.lifetimeEarningsCents, currency),
                     helper = "Since ${state.user.memberSince}",
-                    icon = Icons.Outlined.TrendingUp,
+                    icon = Icons.AutoMirrored.Outlined.TrendingUp,
                     containerColor = ext.secondaryBackground,
                     accentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -274,7 +274,7 @@ fun WalletScreen(
         item {
             if (transactions.isEmpty()) {
                 EmptyStateView(
-                    icon = Icons.Outlined.ReceiptLong,
+                    icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                     title = "No transactions here",
                     message = "Select another filter to view your wallet history.",
                 )
@@ -307,7 +307,7 @@ fun WalletScreen(
                 text = if (state.isCloudMode) {
                     "Internal ledger synced with Supabase · External payouts remain locked off"
                 } else {
-                    "Offline preview · Financial figures are local sample records only"
+                    "Backend unavailable · Reconnect to refresh verified wallet records"
                 },
                 modifier = Modifier.padding(horizontal = 20.dp),
             )

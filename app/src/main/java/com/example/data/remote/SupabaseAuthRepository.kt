@@ -31,6 +31,7 @@ interface AuthRepository {
     suspend fun signOut()
     suspend fun refreshSession(): Result<AccessContext>
     suspend fun refreshAccessContext(): Result<AccessContext>
+    suspend fun retryInitialization()
     fun onDeepLinkReceived(kind: SupabaseDeepLinks.LinkKind)
     fun clearError()
 }
@@ -41,7 +42,7 @@ class SupabaseAuthRepository(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _authState = MutableStateFlow<AuthSessionState>(
-        if (client == null) AuthSessionState.UnconfiguredOffline else AuthSessionState.SignedOut,
+        if (client == null) AuthSessionState.UnconfiguredOffline else AuthSessionState.Loading,
     )
     override val authState: StateFlow<AuthSessionState> = _authState.asStateFlow()
 
@@ -120,6 +121,38 @@ class SupabaseAuthRepository(
     override fun clearError() {
         if (_authState.value is AuthSessionState.Error) {
             _authState.value = if (client == null) AuthSessionState.UnconfiguredOffline else AuthSessionState.SignedOut
+        }
+    }
+
+    override suspend fun retryInitialization() {
+        val sb = client ?: run {
+            _authState.value = AuthSessionState.UnconfiguredOffline
+            return
+        }
+        _authState.value = AuthSessionState.Loading
+        val session = sb.auth.currentSessionOrNull()
+        if (session == null) {
+            _authState.value = AuthSessionState.SignedOut
+            return
+        }
+        runCatching {
+            sb.auth.refreshCurrentSession()
+            loadServerAccessContext(sb)
+        }.onSuccess { access ->
+            _authState.value = AuthSessionState.Authenticated(access)
+        }.onFailure { err ->
+            val mapped = AuthErrorMapper.map(err)
+            if (mapped.isNetworkError) {
+                _authState.value = AuthSessionState.Error(
+                    message = mapped.message,
+                    isNetworkError = true,
+                )
+            } else {
+                // Expired or revoked session — clear locally and return to Sign In.
+                runCatching { sb.auth.signOut() }
+                pendingPasswordRecovery = false
+                _authState.value = AuthSessionState.SignedOut
+            }
         }
     }
 

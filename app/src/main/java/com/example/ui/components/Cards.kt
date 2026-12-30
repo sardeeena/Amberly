@@ -16,10 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -451,7 +451,7 @@ fun TransactionRow(
         TransactionStatus.PENDING -> Icons.Outlined.Schedule
         TransactionStatus.COMPLETED -> when (transaction.type) {
             TransactionType.SURVEY -> Icons.Outlined.Poll
-            TransactionType.TASK -> Icons.Outlined.Assignment
+            TransactionType.TASK -> Icons.AutoMirrored.Outlined.Assignment
             TransactionType.BONUS -> Icons.Outlined.Stars
             TransactionType.REDEMPTION -> Icons.Outlined.CardGiftcard
             TransactionType.WITHDRAWAL -> Icons.Outlined.NorthEast

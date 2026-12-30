@@ -7,7 +7,6 @@ import com.example.data.AppCatalogDefaults
 import com.example.data.AppCurrency
 import com.example.data.AppNotification
 import com.example.data.AppSettings
-import com.example.data.MockRepository
 import com.example.data.NotificationCategory
 import com.example.data.PaymentMethod
 import com.example.data.RewardCategory
@@ -191,7 +190,7 @@ class RewardsViewModel(
         if (isCloudMode && syncingRepo != null) {
             syncingRepo.rewardsFlow
         } else {
-            flowOf(MockRepository.initialRewards)
+            flowOf(emptyList())
         }
 
     private val cloudMetaFlow =
@@ -261,8 +260,7 @@ class RewardsViewModel(
                     memberSince = "Verified",
                 )
             }
-            isCloudMode -> AppCatalogDefaults.guestProfile
-            else -> MockRepository.initialUser
+            else -> AppCatalogDefaults.guestProfile
         }
 
         val dynamicPaymentMethods = AppCatalogDefaults.paymentMethods.map { pm ->

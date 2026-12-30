@@ -130,7 +130,7 @@ internal fun SupabaseAuthFormContent(
                     .testTag("auth_offline_banner"),
             ) {
                 Text(
-                    text = "Offline Local Cache Mode: add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (sb_publishable_...) in AI Studio Secrets to connect live authentication and the Admin Console.",
+                    text = "Backend configuration required: add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (sb_publishable_...) in AI Studio Secrets to connect live authentication and the Admin Console.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.onWarningSoft,
                     modifier = Modifier.padding(12.dp),

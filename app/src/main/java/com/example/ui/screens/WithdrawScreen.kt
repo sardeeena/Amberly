@@ -84,7 +84,7 @@ fun WithdrawScreen(
     ) {
         SubScreenHeader(
             title = "Withdraw Funds",
-            subtitle = if (isCloudMode) "Real payouts locked off · Ledger request review" else "Offline preview · No real transfer",
+            subtitle = if (isCloudMode) "Real payouts locked off · Ledger request review" else "Backend connection required to submit requests",
             onBack = {
                 if (!state.isWithdrawalInFlight) {
                     onResetState()

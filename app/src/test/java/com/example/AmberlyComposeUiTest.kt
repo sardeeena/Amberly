@@ -19,9 +19,17 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AmberlyDatabase
 import com.example.data.local.DataStoreSettingsRepository
 import com.example.data.local.LocalAmberlyRepository
+import com.example.data.local.NotificationEntity
+import com.example.data.remote.AuthRepository
+import com.example.data.remote.SupabaseDeepLinks
+import com.example.domain.AccessContext
+import com.example.domain.AuthSessionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -41,6 +49,7 @@ class AmberlyComposeUiTest {
     private lateinit var database: AmberlyDatabase
     private lateinit var tempPrefsFile: File
     private lateinit var repository: LocalAmberlyRepository
+    private lateinit var authenticatedAuthRepo: TestAuthRepository
 
     @Before
     fun setUp() {
@@ -54,6 +63,18 @@ class AmberlyComposeUiTest {
             database = database,
             settingsStore = DataStoreSettingsRepository(dataStore),
         )
+        authenticatedAuthRepo = TestAuthRepository(
+            AuthSessionState.Authenticated(
+                AccessContext(
+                    userId = "u_ui_1",
+                    email = "member@amberly.test",
+                    fullName = "Verified Member",
+                    isStaff = false,
+                    roles = emptySet(),
+                    permissions = emptySet(),
+                ),
+            ),
+        )
     }
 
     @After
@@ -63,9 +84,19 @@ class AmberlyComposeUiTest {
     }
 
     @Test
-    fun `all five primary navigation tabs render their screens`() {
+    fun `unconfigured app blocks home and shows backend required screen`() {
         composeRule.setContent {
             AmberlyApp(repository = repository)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("backend_unconfigured_screen").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("home_screen").fetchSemanticsNodes().isEmpty().let { assert(it) }
+    }
+
+    @Test
+    fun `all five primary navigation tabs render their screens when authenticated`() {
+        composeRule.setContent {
+            AmberlyApp(repository = repository, authRepository = authenticatedAuthRepo)
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home_screen").assertIsDisplayed()
@@ -88,9 +119,9 @@ class AmberlyComposeUiTest {
     }
 
     @Test
-    fun `withdraw screen validates invalid input and shows prototype notice`() {
+    fun `withdraw screen validates invalid input when authenticated`() {
         composeRule.setContent {
-            AmberlyApp(repository = repository)
+            AmberlyApp(repository = repository, authRepository = authenticatedAuthRepo)
         }
         composeRule.waitForIdle()
 
@@ -116,9 +147,22 @@ class AmberlyComposeUiTest {
     }
 
     @Test
-    fun `notifications screen allows marking all as read`() {
+    fun `notifications screen allows marking all as read when authenticated`() {
+        runBlocking {
+            database.notificationDao().insert(
+                NotificationEntity(
+                    id = "n_ui_1",
+                    category = "REWARDS",
+                    title = "Verified Reward",
+                    description = "Synced from server",
+                    timestampLabel = "Now",
+                    isUnread = true,
+                    createdAtMillis = 1_735_500_000_000L,
+                )
+            )
+        }
         composeRule.setContent {
-            AmberlyApp(repository = repository)
+            AmberlyApp(repository = repository, authRepository = authenticatedAuthRepo)
         }
         composeRule.waitForIdle()
 
@@ -134,9 +178,9 @@ class AmberlyComposeUiTest {
     }
 
     @Test
-    fun `settings screen opens currency picker and switches to EUR`() {
+    fun `settings screen opens currency picker and switches to EUR when authenticated`() {
         composeRule.setContent {
-            AmberlyApp(repository = repository)
+            AmberlyApp(repository = repository, authRepository = authenticatedAuthRepo)
         }
         composeRule.waitForIdle()
 
@@ -158,5 +202,28 @@ class AmberlyComposeUiTest {
             composeRule.onAllNodesWithText("EUR").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("EUR").assertIsDisplayed()
+    }
+
+    private class TestAuthRepository(initial: AuthSessionState) : AuthRepository {
+        private val state = MutableStateFlow(initial)
+        override val authState: StateFlow<AuthSessionState> = state
+        override suspend fun signIn(email: String, password: String): Result<AccessContext> =
+            Result.failure(IllegalStateException("Unused"))
+        override suspend fun signUp(fullName: String, email: String, password: String): Result<String> =
+            Result.failure(IllegalStateException("Unused"))
+        override suspend fun sendPasswordResetEmail(email: String): Result<String> =
+            Result.failure(IllegalStateException("Unused"))
+        override suspend fun updatePassword(newPassword: String): Result<AccessContext> =
+            Result.failure(IllegalStateException("Unused"))
+        override suspend fun resendVerificationEmail(email: String): Result<String> =
+            Result.failure(IllegalStateException("Unused"))
+        override suspend fun signOut() { state.value = AuthSessionState.SignedOut }
+        override suspend fun refreshSession(): Result<AccessContext> =
+            Result.failure(IllegalStateException("Unused"))
+        override suspend fun refreshAccessContext(): Result<AccessContext> =
+            Result.failure(IllegalStateException("Unused"))
+        override suspend fun retryInitialization() {}
+        override fun onDeepLinkReceived(kind: SupabaseDeepLinks.LinkKind) {}
+        override fun clearError() {}
     }
 }

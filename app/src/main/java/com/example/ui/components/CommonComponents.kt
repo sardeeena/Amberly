@@ -682,7 +682,7 @@ fun TaskThumbnail(
 
 @Composable
 fun PrototypeBanner(
-    text: String = "Visual prototype · Sample balances only, no real payouts",
+    text: String = "Account data syncs securely with Amberly backend services",
     modifier: Modifier = Modifier,
 ) {
     val ext = AmberlyThemeDefaults.colors

@@ -16,7 +16,7 @@ import java.util.Locale
  */
 object FinancialCalculator {
 
-    private val MAX_INPUT_CENTS = 100_000_00L // $100,000.00 safety ceiling for prototype validation
+    private val MAX_INPUT_CENTS = 100_000_00L // $100,000.00 safety ceiling for input validation
 
     /**
      * Parses a user-entered USD decimal string into exact integer cents.

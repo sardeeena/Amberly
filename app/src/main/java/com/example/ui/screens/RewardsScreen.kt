@@ -279,7 +279,7 @@ fun RewardsScreen(
                 text = if (state.isCloudMode) {
                     "Gift cards deduct points only; cash conversions credit your Amberly wallet cash balance"
                 } else {
-                    "Offline preview · Gift cards deduct points only; cash conversions credit local wallet cash"
+                    "Backend connection required · Gift cards deduct points only; cash conversions credit wallet cash"
                 },
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
@@ -296,7 +296,7 @@ fun RewardsScreen(
         val extraNote = if (state.isCloudMode) {
             "Recorded atomically in your Amberly ledger."
         } else {
-            "Offline preview — no real voucher or funds are issued."
+            "Reconnect to submit this redemption."
         }
         ConfirmActionDialog(
             title = "Redeem ${reward.title}?",

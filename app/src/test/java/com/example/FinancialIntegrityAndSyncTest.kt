@@ -275,10 +275,10 @@ class FinancialIntegrityAndSyncTest {
     }
 
     @Test
-    fun `unconfigured offline mode still executes local Room task completion cleanly`() = runBlocking {
+    fun `unconfigured offline mode fails closed without demo task completion`() = runBlocking {
         val repo = SyncingAmberlyRepository(local = spyLocalRepo, remoteDataSource = null, database = database)
         val result = repo.completeTask("t_coffee_survey")
-        assertTrue(result is LedgerOperationResult.Success)
+        assertTrue(result is LedgerOperationResult.ValidationFailed)
         assertEquals(1, spyLocalRepo.completeTaskCalls)
     }
 

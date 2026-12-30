@@ -163,6 +163,8 @@ class AuthDialogUiTest {
         override suspend fun refreshAccessContext(): Result<AccessContext> =
             Result.failure(IllegalStateException("No session"))
 
+        override suspend fun retryInitialization() {}
+
         override fun onDeepLinkReceived(kind: SupabaseDeepLinks.LinkKind) {}
 
         override fun clearError() {}

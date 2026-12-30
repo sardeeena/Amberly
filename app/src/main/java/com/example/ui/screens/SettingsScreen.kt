@@ -491,7 +491,7 @@ fun SettingsScreen(
                     text = if (isCloudConfigured) {
                         "When signed in, Amberly syncs your account profile, wallet ledger, task submissions, and support tickets with Supabase. Local Room and DataStore caches are cleared on sign-out. External real-money payouts remain locked off pending provider approval."
                     } else {
-                        "Amberly is currently running in offline cache mode with local sample data. No personal data is sent to external servers, and no real financial transactions occur."
+                        "Amberly requires an active backend connection to sign in and sync your profile, wallet ledger, tasks, and support tickets. Local cache contains no sample financial records."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

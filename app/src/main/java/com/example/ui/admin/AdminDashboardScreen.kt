@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Poll
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ReportProblem
@@ -55,6 +56,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.AdminModule
 import com.example.domain.AuthSessionState
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.PrototypeBanner
 import com.example.ui.theme.AmberlyThemeDefaults
@@ -78,9 +83,11 @@ fun AdminDashboardScreen(
     authState: AuthSessionState,
     viewModel: AdminViewModel,
     onBack: () -> Unit,
+    onSignOut: (() -> Unit)? = null,
 ) {
     val ext = AmberlyThemeDefaults.colors
     val access = authState.currentAccess
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     // Hard UI RBAC gate (backend RPC + RLS always enforce independently).
     if (access == null || !access.canAccessAdmin) {
@@ -177,6 +184,18 @@ fun AdminDashboardScreen(
                             imageVector = Icons.Outlined.Refresh,
                             contentDescription = "Refresh module data",
                         )
+                    }
+                    if (onSignOut != null) {
+                        IconButton(
+                            onClick = { showSignOutConfirm = true },
+                            modifier = Modifier.testTag("admin_logout_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                contentDescription = "Sign out",
+                                tint = ext.error,
+                            )
+                        }
                     }
                 }
             }
@@ -374,6 +393,20 @@ fun AdminDashboardScreen(
                 }
             }
         }
+    }
+
+    if (showSignOutConfirm && onSignOut != null) {
+        ConfirmActionDialog(
+            title = "Sign out of Admin Console?",
+            body = "Your staff session and locally cached records will be cleared from this device.",
+            confirmLabel = "Sign out",
+            destructive = true,
+            onConfirm = {
+                showSignOutConfirm = false
+                onSignOut()
+            },
+            onDismiss = { showSignOutConfirm = false },
+        )
     }
 }
 

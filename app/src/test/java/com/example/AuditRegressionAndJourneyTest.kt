@@ -128,11 +128,11 @@ class AuditRegressionAndJourneyTest {
     }
 
     @Test
-    fun `syncing repository unconfigured mode executes local task completion cleanly`() = runBlocking {
+    fun `syncing repository unconfigured mode fails closed without demo data`() = runBlocking {
         localRepo.ensureSeeded()
         val repo = SyncingAmberlyRepository(local = localRepo, client = null, database = database)
         val result = repo.completeTask("t_coffee_survey")
-        assertTrue("Expected Success in offline unconfigured mode, got $result", result is LedgerOperationResult.Success)
+        assertTrue("Expected ValidationFailed without backend session, got $result", result is LedgerOperationResult.ValidationFailed)
     }
 
     @Test
@@ -179,7 +179,7 @@ class AuditRegressionAndJourneyTest {
     }
 
     @Test
-    fun `rewards view model binds authenticated user and restores fallback on clear`() {
+    fun `rewards view model binds authenticated user and clears to guest without demo email`() {
         runBlocking { localRepo.ensureSeeded() }
         val vm = RewardsViewModel(localRepo)
         composeRule.setContent {
@@ -191,7 +191,7 @@ class AuditRegressionAndJourneyTest {
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("READY:", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText(MockRepository.initialUser.email, substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("READY:Amberly Guest:AG:", substring = true).assertIsDisplayed()
 
         val access = AccessContext(
             userId = "u-123",
@@ -208,12 +208,12 @@ class AuditRegressionAndJourneyTest {
 
         vm.bindAuthenticatedUser(null)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText(MockRepository.initialUser.email, substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("READY:Amberly Guest:AG:", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
     }
 
     @Test
-    fun `rewards view model completeTaskAndAwait returns success then duplicate ignored`() {
+    fun `rewards view model completeTaskAndAwait fails closed without backend`() {
         runBlocking { localRepo.ensureSeeded() }
         val vm = RewardsViewModel(localRepo)
         composeRule.setContent {
@@ -226,11 +226,8 @@ class AuditRegressionAndJourneyTest {
             composeRule.onAllNodesWithText("READY").fetchSemanticsNodes().isNotEmpty()
         }
 
-        val first = runBlocking { vm.completeTaskAndAwait("t_coffee_survey") }
-        assertTrue("Expected Success on first completion, got $first", first is LedgerOperationResult.Success)
-
-        val second = runBlocking { vm.completeTaskAndAwait("t_coffee_survey") }
-        assertTrue("Expected DuplicateIgnored on second completion, got $second", second is LedgerOperationResult.DuplicateIgnored)
+        val result = runBlocking { vm.completeTaskAndAwait("t_coffee_survey") }
+        assertTrue("Expected ValidationFailed without backend, got $result", result is LedgerOperationResult.ValidationFailed)
     }
 
     @Test

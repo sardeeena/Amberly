@@ -38,21 +38,26 @@ import com.example.data.remote.SupabaseAuthRepository
 import com.example.data.remote.SupabaseClientProvider
 import com.example.data.remote.SupabaseDeepLinks
 import com.example.data.remote.SyncingAmberlyRepository
+import com.example.domain.AccessContext
 import com.example.domain.AuthSessionState
 import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.admin.AdminViewModel
 import com.example.ui.navigation.AdaptiveAppShell
 import com.example.ui.navigation.AppRoutes
 import com.example.ui.screens.AboutScreen
+import com.example.ui.screens.AmberlySplashScreen
+import com.example.ui.screens.BackendUnavailableScreen
+import com.example.ui.screens.ForgotPasswordScreen
 import com.example.ui.screens.HelpSupportScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MyActivityScreen
 import com.example.ui.screens.NotificationsScreen
-import com.example.ui.screens.PasswordRecoveryDialog
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.RegisterScreen
+import com.example.ui.screens.ResetPasswordScreen
 import com.example.ui.screens.RewardsScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.SupabaseAuthDialog
 import com.example.ui.screens.SurveyScreen
 import com.example.ui.screens.TaskDetailScreen
 import com.example.ui.screens.TasksScreen
@@ -61,7 +66,6 @@ import com.example.ui.screens.WithdrawScreen
 import com.example.ui.state.RewardsViewModel
 import com.example.ui.theme.AmberlyTheme
 import io.github.jan.supabase.auth.handleDeeplinks
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -128,319 +132,483 @@ fun AmberlyApp(
     adminRepository: AdminRepository? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val authState by (authRepository?.authState ?: remember { MutableStateFlow<AuthSessionState>(AuthSessionState.UnconfiguredOffline) })
-        .collectAsStateWithLifecycle()
-    val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
+    val effectiveAuthRepository = authRepository ?: remember {
+        SupabaseAuthRepository(client = null)
+    }
+    val authState by effectiveAuthRepository.authState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var showAuthDialog by remember { mutableStateOf(false) }
+    var preferAdminOnNextAuth by remember { mutableStateOf(false) }
+    var recoveryLinkExpired by remember { mutableStateOf(false) }
 
     val syncingRepo = repository as? SyncingAmberlyRepository
     val isCloudMode = syncingRepo?.isCloudConfigured == true ||
         authState !is AuthSessionState.UnconfiguredOffline
 
-    LaunchedEffect(state.snackbarMessage) {
-        state.snackbarMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearSnackbar()
-        }
-    }
-
     // Bind authenticated profile, sync from Supabase, and manage lifecycle-scoped Realtime updates.
     LaunchedEffect(authState) {
         viewModel.bindAuthenticatedUser(authState.currentAccess)
-        if (authState is AuthSessionState.Authenticated && syncingRepo != null && syncingRepo.isCloudConfigured) {
-            syncingRepo.syncFromServer().onFailure { err ->
-                viewModel.showMessage("Cloud sync failed: ${err.message ?: "Check your connection and retry."}")
-            }
-            // Collect Realtime updates for wallet, notifications, withdrawals, and support replies.
-            try {
-                syncingRepo.observeUserRealtimeUpdates().collect { _ ->
-                    syncingRepo.syncFromServer()
+        when (authState) {
+            is AuthSessionState.Authenticated -> {
+                recoveryLinkExpired = false
+                if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                    syncingRepo.syncFromServer().onFailure { err ->
+                        viewModel.showMessage("Cloud sync failed: ${err.message ?: "Check your connection and retry."}")
+                    }
+                    try {
+                        syncingRepo.observeUserRealtimeUpdates().collect { _ ->
+                            syncingRepo.syncFromServer()
+                        }
+                    } finally {
+                        syncingRepo.stopRealtimeUpdates()
+                    }
                 }
-            } finally {
-                syncingRepo.stopRealtimeUpdates()
             }
-        } else if (authState is AuthSessionState.SignedOut && syncingRepo != null && syncingRepo.isCloudConfigured) {
-            syncingRepo.stopRealtimeUpdates()
-        }
-    }
-
-    val navigateToTopLevel: (String) -> Unit = { route ->
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+            is AuthSessionState.SignedOut -> {
+                preferAdminOnNextAuth = false
+                syncingRepo?.stopRealtimeUpdates()
             }
-            launchSingleTop = true
-            restoreState = true
+            is AuthSessionState.Error -> {
+                val msg = (authState as AuthSessionState.Error).message
+                if (msg.contains("expired", ignoreCase = true) || msg.contains("recovery", ignoreCase = true)) {
+                    recoveryLinkExpired = true
+                }
+            }
+            else -> Unit
         }
     }
 
     val handleSignOut: () -> Unit = {
         scope.launch {
+            preferAdminOnNextAuth = false
             syncingRepo?.stopRealtimeUpdates()
-            authRepository?.signOut()
-            if (isCloudMode) {
-                viewModel.clearUserSessionState()
-            }
+            effectiveAuthRepository.signOut()
+            viewModel.clearUserSessionState()
             viewModel.showMessage("Signed out")
         }
     }
 
     AmberlyTheme(darkTheme = state.settings.darkMode) {
-        AdaptiveAppShell(
-            currentRoute = currentRoute,
-            availableBalanceCents = state.ledger.availableCashCents,
-            currency = state.settings.currency,
-            userInitials = state.user.initials,
-            unreadNotifications = state.unreadNotificationCount,
-            snackbarHostState = snackbarHostState,
-            onSelectTab = navigateToTopLevel,
-            onOpenNotifications = { navController.navigate(AppRoutes.NOTIFICATIONS) },
-            onOpenProfile = { navigateToTopLevel(AppRoutes.PROFILE) },
-        ) { isWideLayout ->
-            NavHost(
-                navController = navController,
-                startDestination = AppRoutes.HOME,
-                enterTransition = { fadeIn(animationSpec = tween(180)) },
-                exitTransition = { fadeOut(animationSpec = tween(140)) },
-                popEnterTransition = { fadeIn(animationSpec = tween(180)) },
-                popExitTransition = { fadeOut(animationSpec = tween(140)) },
-            ) {
-                composable(AppRoutes.HOME) {
-                    HomeScreen(
-                        state = state,
-                        isWideLayout = isWideLayout,
-                        onOpenNotifications = { navController.navigate(AppRoutes.NOTIFICATIONS) },
-                        onOpenProfile = { navigateToTopLevel(AppRoutes.PROFILE) },
-                        onOpenWithdraw = { navController.navigate(AppRoutes.WITHDRAW) },
-                        onQuickCategoryClick = { category ->
-                            viewModel.selectTaskCategory(category)
-                            navigateToTopLevel(AppRoutes.TASKS)
+        when (val session = authState) {
+            is AuthSessionState.Loading -> {
+                AmberlySplashScreen(statusMessage = "Restoring your session...")
+            }
+
+            is AuthSessionState.UnconfiguredOffline -> {
+                BackendUnavailableScreen(
+                    isConfigurationMissing = true,
+                    errorMessage = null,
+                    onRetry = {
+                        scope.launch { effectiveAuthRepository.retryInitialization() }
+                    },
+                )
+            }
+
+            is AuthSessionState.Error -> {
+                if (session.isNetworkError) {
+                    BackendUnavailableScreen(
+                        isConfigurationMissing = false,
+                        errorMessage = session.message,
+                        onRetry = {
+                            scope.launch { effectiveAuthRepository.retryInitialization() }
                         },
-                        onOpenTask = { taskId -> navController.navigate(AppRoutes.taskDetail(taskId)) },
-                        onOpenWallet = { navigateToTopLevel(AppRoutes.WALLET) },
-                        onSeeAllTasks = { navigateToTopLevel(AppRoutes.TASKS) },
+                        onContinueToSignIn = { effectiveAuthRepository.clearError() },
                     )
-                }
-
-                composable(AppRoutes.TASKS) {
-                    TasksScreen(
-                        state = state,
-                        isWideLayout = isWideLayout,
-                        onSearchChange = viewModel::updateTaskSearch,
-                        onSelectCategory = viewModel::selectTaskCategory,
-                        onSelectDifficulty = viewModel::selectTaskDifficulty,
-                        onSelectSort = viewModel::selectTaskSort,
-                        onClearFilters = viewModel::clearTaskFilters,
-                        onOpenTask = { taskId -> navController.navigate(AppRoutes.taskDetail(taskId)) },
-                    )
-                }
-
-                composable(AppRoutes.REWARDS) {
-                    RewardsScreen(
-                        state = state,
-                        isWideLayout = isWideLayout,
-                        onSelectCategory = viewModel::selectRewardCategory,
-                        onRedeemReward = viewModel::redeemReward,
-                    )
-                }
-
-                composable(AppRoutes.WALLET) {
-                    WalletScreen(
-                        state = state,
-                        onSelectTransactionType = viewModel::selectTransactionType,
-                        onOpenWithdraw = { navController.navigate(AppRoutes.WITHDRAW) },
-                    )
-                }
-
-                composable(AppRoutes.PROFILE) {
-                    ProfileScreen(
-                        state = state,
-                        onOpenMyActivity = { navController.navigate(AppRoutes.MY_ACTIVITY) },
-                        onOpenPaymentHistory = { navigateToTopLevel(AppRoutes.WALLET) },
-                        onOpenRewardsStore = { navigateToTopLevel(AppRoutes.REWARDS) },
-                        onOpenSettings = { navController.navigate(AppRoutes.SETTINGS) },
-                        onOpenHelpSupport = { navController.navigate(AppRoutes.HELP_SUPPORT) },
-                        onOpenAbout = { navController.navigate(AppRoutes.ABOUT) },
-                        authState = authState,
-                        onOpenAuth = { showAuthDialog = true },
-                        onSignOut = handleSignOut,
-                        onOpenAdmin = {
-                            if (authState.canAccessAdmin) {
-                                navController.navigate(AppRoutes.ADMIN)
-                            }
+                } else {
+                    UnauthenticatedNavHost(
+                        authRepository = effectiveAuthRepository,
+                        initialLoginError = session.message,
+                        recoveryLinkExpired = recoveryLinkExpired,
+                        onClearRecoveryExpired = { recoveryLinkExpired = false },
+                        onAuthenticated = { access ->
+                            preferAdminOnNextAuth = access.canAccessAdmin
                         },
-                    )
-                }
-
-                composable(
-                    route = AppRoutes.TASK_DETAIL,
-                    arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
-                ) { entry ->
-                    val taskId = entry.arguments?.getString("taskId").orEmpty()
-                    TaskDetailScreen(
-                        task = state.tasks.firstOrNull { it.id == taskId },
-                        currency = state.settings.currency,
-                        isCloudMode = isCloudMode,
-                        onBack = { navController.popBackStack() },
-                        onStartSurvey = { id ->
-                            viewModel.startTask(id)
-                            navController.navigate(AppRoutes.survey(id))
-                        },
-                        onStartTask = { id ->
-                            viewModel.startTask(id)
-                            viewModel.showMessage("Task started — submit completion when ready")
-                        },
-                        onCompleteTask = viewModel::completeTask,
-                    )
-                }
-
-                composable(
-                    route = AppRoutes.SURVEY,
-                    arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
-                ) { entry ->
-                    val taskId = entry.arguments?.getString("taskId").orEmpty()
-                    SurveyScreen(
-                        task = state.tasks.firstOrNull { it.id == taskId },
-                        currency = state.settings.currency,
-                        savedDraft = state.surveyDrafts[taskId],
-                        isCloudMode = isCloudMode,
-                        onSaveDraft = viewModel::saveSurveyDraft,
-                        onClearDraft = viewModel::clearSurveyDraft,
-                        onBack = { navController.popBackStack() },
-                        onCompleteSurvey = viewModel::completeTaskAndAwait,
-                        onSubmitSurveyAnswers = viewModel::submitSurveyAndAwait,
-                        onGoToWallet = {
-                            navController.popBackStack(AppRoutes.HOME, inclusive = false)
-                            navigateToTopLevel(AppRoutes.WALLET)
-                        },
-                    )
-                }
-
-                composable(AppRoutes.WITHDRAW) {
-                    WithdrawScreen(
-                        state = state,
-                        isCloudMode = isCloudMode,
-                        onBack = { navController.popBackStack() },
-                        onSelectMethod = viewModel::selectPaymentMethod,
-                        onAmountChange = viewModel::updateWithdrawalAmount,
-                        onSelectQuickAmountCents = viewModel::setQuickWithdrawalAmountCents,
-                        onReviewWithdrawal = viewModel::requestWithdrawalReview,
-                        onConfirmWithdrawal = viewModel::confirmWithdrawal,
-                        onRetry = viewModel::retryWithdrawal,
-                        onResetState = viewModel::resetWithdrawalState,
-                    )
-                }
-
-                composable(AppRoutes.NOTIFICATIONS) {
-                    NotificationsScreen(
-                        state = state,
-                        onBack = { navController.popBackStack() },
-                        onSelectCategory = viewModel::selectNotificationCategory,
-                        onMarkRead = viewModel::markNotificationRead,
-                        onMarkAllRead = viewModel::markAllNotificationsRead,
-                        onOpenNotificationCategory = { category ->
-                            when (category) {
-                                NotificationCategory.WITHDRAWALS -> navigateToTopLevel(AppRoutes.WALLET)
-                                NotificationCategory.TASKS, NotificationCategory.OFFERS -> navigateToTopLevel(AppRoutes.TASKS)
-                                NotificationCategory.REWARDS -> navigateToTopLevel(AppRoutes.REWARDS)
-                                NotificationCategory.ACCOUNT, NotificationCategory.ACHIEVEMENTS -> navigateToTopLevel(AppRoutes.PROFILE)
-                                NotificationCategory.ALL -> Unit
-                            }
-                        },
-                    )
-                }
-
-                composable(AppRoutes.SETTINGS) {
-                    SettingsScreen(
-                        state = state,
-                        authState = authState,
-                        onBack = { navController.popBackStack() },
-                        onUpdateCurrency = viewModel::updateCurrency,
-                        onUpdateLanguage = viewModel::updateLanguage,
-                        onUpdateSettings = viewModel::updateSettings,
-                        onShowMessage = viewModel::showMessage,
-                        onOpenAuth = { showAuthDialog = true },
-                        onSignOut = handleSignOut,
-                        onUpdateProfileName = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
-                            { newName ->
-                                syncingRepo.updateProfileName(newName).onSuccess {
-                                    authRepository?.refreshAccessContext()
-                                }
-                            }
-                        } else null,
-                        onRequestAccountDeletion = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
-                            { reason ->
-                                syncingRepo.requestAccountDeletion(reason)
-                            }
-                        } else null,
-                    )
-                }
-
-                composable(AppRoutes.HELP_SUPPORT) {
-                    val isAuthed = authState is AuthSessionState.Authenticated
-                    HelpSupportScreen(
-                        onBack = { navController.popBackStack() },
-                        onShowMessage = viewModel::showMessage,
-                        isCloudAuthenticated = isAuthed,
-                        isCloudMode = isCloudMode,
-                        onSubmitSupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
-                            { subject, body -> syncingRepo.submitSupportTicket(subject, body) }
-                        } else null,
-                        myTickets = state.supportTickets,
-                        onLoadTicketMessages = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
-                            { ticketId -> syncingRepo.fetchMyTicketMessages(ticketId) }
-                        } else null,
-                        onReplySupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
-                            { ticketId, body -> syncingRepo.replySupportTicket(ticketId, body) }
-                        } else null,
-                    )
-                }
-
-                composable(AppRoutes.MY_ACTIVITY) {
-                    MyActivityScreen(
-                        state = state,
-                        onBack = { navController.popBackStack() },
-                    )
-                }
-
-                composable(AppRoutes.ABOUT) {
-                    AboutScreen(
-                        onBack = { navController.popBackStack() },
-                        isCloudMode = isCloudMode,
-                    )
-                }
-
-                composable(AppRoutes.ADMIN) {
-                    val safeAdminRepo = remember(adminRepository) { adminRepository ?: SupabaseAdminRepository(null) }
-                    val adminViewModel: AdminViewModel = viewModel(factory = AdminViewModel.Factory(safeAdminRepo))
-                    AdminDashboardScreen(
-                        authState = authState,
-                        viewModel = adminViewModel,
-                        onBack = { navController.popBackStack() },
                     )
                 }
             }
-        }
 
-        if (showAuthDialog && authRepository != null) {
-            SupabaseAuthDialog(
+            is AuthSessionState.PasswordRecovery -> {
+                ResetPasswordScreen(
+                    email = session.email,
+                    hasValidSession = true,
+                    authRepository = effectiveAuthRepository,
+                    onCompleted = { access ->
+                        preferAdminOnNextAuth = access.canAccessAdmin
+                        viewModel.showMessage("Password updated successfully.")
+                    },
+                    onRequestNewLink = {
+                        scope.launch {
+                            effectiveAuthRepository.signOut()
+                            recoveryLinkExpired = false
+                        }
+                    },
+                    onCancelToLogin = handleSignOut,
+                )
+            }
+
+            is AuthSessionState.SignedOut -> {
+                UnauthenticatedNavHost(
+                    authRepository = effectiveAuthRepository,
+                    initialLoginError = null,
+                    recoveryLinkExpired = recoveryLinkExpired,
+                    onClearRecoveryExpired = { recoveryLinkExpired = false },
+                    onAuthenticated = { access ->
+                        preferAdminOnNextAuth = access.canAccessAdmin
+                    },
+                )
+            }
+
+            is AuthSessionState.Authenticated -> {
+                val navController = rememberNavController()
+                val snackbarHostState = remember { SnackbarHostState() }
+                val backStackEntry by navController.currentBackStackEntryAsState()
+                val currentRoute = backStackEntry?.destination?.route
+                val startRoute = remember(session.access.userId) {
+                    if (preferAdminOnNextAuth && session.access.canAccessAdmin) {
+                        AppRoutes.ADMIN
+                    } else {
+                        AppRoutes.HOME
+                    }
+                }
+
+                LaunchedEffect(state.snackbarMessage) {
+                    state.snackbarMessage?.let { msg ->
+                        snackbarHostState.showSnackbar(msg)
+                        viewModel.clearSnackbar()
+                    }
+                }
+
+                val navigateToTopLevel: (String) -> Unit = { route ->
+                    navController.navigate(route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+
+                AdaptiveAppShell(
+                    currentRoute = currentRoute,
+                    availableBalanceCents = state.ledger.availableCashCents,
+                    currency = state.settings.currency,
+                    userInitials = state.user.initials,
+                    unreadNotifications = state.unreadNotificationCount,
+                    snackbarHostState = snackbarHostState,
+                    onSelectTab = navigateToTopLevel,
+                    onOpenNotifications = { navController.navigate(AppRoutes.NOTIFICATIONS) },
+                    onOpenProfile = { navigateToTopLevel(AppRoutes.PROFILE) },
+                ) { isWideLayout ->
+                    NavHost(
+                        navController = navController,
+                        startDestination = startRoute,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) },
+                    ) {
+                        composable(AppRoutes.HOME) {
+                            HomeScreen(
+                                state = state,
+                                isWideLayout = isWideLayout,
+                                onOpenNotifications = { navController.navigate(AppRoutes.NOTIFICATIONS) },
+                                onOpenProfile = { navigateToTopLevel(AppRoutes.PROFILE) },
+                                onOpenWithdraw = { navController.navigate(AppRoutes.WITHDRAW) },
+                                onQuickCategoryClick = { category ->
+                                    viewModel.selectTaskCategory(category)
+                                    navigateToTopLevel(AppRoutes.TASKS)
+                                },
+                                onOpenTask = { taskId -> navController.navigate(AppRoutes.taskDetail(taskId)) },
+                                onOpenWallet = { navigateToTopLevel(AppRoutes.WALLET) },
+                                onSeeAllTasks = { navigateToTopLevel(AppRoutes.TASKS) },
+                            )
+                        }
+
+                        composable(AppRoutes.TASKS) {
+                            TasksScreen(
+                                state = state,
+                                isWideLayout = isWideLayout,
+                                onSearchChange = viewModel::updateTaskSearch,
+                                onSelectCategory = viewModel::selectTaskCategory,
+                                onSelectDifficulty = viewModel::selectTaskDifficulty,
+                                onSelectSort = viewModel::selectTaskSort,
+                                onClearFilters = viewModel::clearTaskFilters,
+                                onOpenTask = { taskId -> navController.navigate(AppRoutes.taskDetail(taskId)) },
+                            )
+                        }
+
+                        composable(AppRoutes.REWARDS) {
+                            RewardsScreen(
+                                state = state,
+                                isWideLayout = isWideLayout,
+                                onSelectCategory = viewModel::selectRewardCategory,
+                                onRedeemReward = viewModel::redeemReward,
+                            )
+                        }
+
+                        composable(AppRoutes.WALLET) {
+                            WalletScreen(
+                                state = state,
+                                onSelectTransactionType = viewModel::selectTransactionType,
+                                onOpenWithdraw = { navController.navigate(AppRoutes.WITHDRAW) },
+                            )
+                        }
+
+                        composable(AppRoutes.PROFILE) {
+                            ProfileScreen(
+                                state = state,
+                                onOpenMyActivity = { navController.navigate(AppRoutes.MY_ACTIVITY) },
+                                onOpenPaymentHistory = { navigateToTopLevel(AppRoutes.WALLET) },
+                                onOpenRewardsStore = { navigateToTopLevel(AppRoutes.REWARDS) },
+                                onOpenSettings = { navController.navigate(AppRoutes.SETTINGS) },
+                                onOpenHelpSupport = { navController.navigate(AppRoutes.HELP_SUPPORT) },
+                                onOpenAbout = { navController.navigate(AppRoutes.ABOUT) },
+                                authState = session,
+                                onOpenAuth = {},
+                                onSignOut = handleSignOut,
+                                onOpenAdmin = {
+                                    if (session.canAccessAdmin) {
+                                        navController.navigate(AppRoutes.ADMIN)
+                                    }
+                                },
+                            )
+                        }
+
+                        composable(
+                            route = AppRoutes.TASK_DETAIL,
+                            arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val taskId = entry.arguments?.getString("taskId").orEmpty()
+                            TaskDetailScreen(
+                                task = state.tasks.firstOrNull { it.id == taskId },
+                                currency = state.settings.currency,
+                                isCloudMode = isCloudMode,
+                                onBack = { navController.popBackStack() },
+                                onStartSurvey = { id ->
+                                    viewModel.startTask(id)
+                                    navController.navigate(AppRoutes.survey(id))
+                                },
+                                onStartTask = { id ->
+                                    viewModel.startTask(id)
+                                    viewModel.showMessage("Task started — submit completion when ready")
+                                },
+                                onCompleteTask = viewModel::completeTask,
+                            )
+                        }
+
+                        composable(
+                            route = AppRoutes.SURVEY,
+                            arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val taskId = entry.arguments?.getString("taskId").orEmpty()
+                            SurveyScreen(
+                                task = state.tasks.firstOrNull { it.id == taskId },
+                                currency = state.settings.currency,
+                                savedDraft = state.surveyDrafts[taskId],
+                                isCloudMode = isCloudMode,
+                                onSaveDraft = viewModel::saveSurveyDraft,
+                                onClearDraft = viewModel::clearSurveyDraft,
+                                onBack = { navController.popBackStack() },
+                                onCompleteSurvey = viewModel::completeTaskAndAwait,
+                                onSubmitSurveyAnswers = viewModel::submitSurveyAndAwait,
+                                onGoToWallet = {
+                                    navController.popBackStack(AppRoutes.HOME, inclusive = false)
+                                    navigateToTopLevel(AppRoutes.WALLET)
+                                },
+                            )
+                        }
+
+                        composable(AppRoutes.WITHDRAW) {
+                            WithdrawScreen(
+                                state = state,
+                                isCloudMode = isCloudMode,
+                                onBack = { navController.popBackStack() },
+                                onSelectMethod = viewModel::selectPaymentMethod,
+                                onAmountChange = viewModel::updateWithdrawalAmount,
+                                onSelectQuickAmountCents = viewModel::setQuickWithdrawalAmountCents,
+                                onReviewWithdrawal = viewModel::requestWithdrawalReview,
+                                onConfirmWithdrawal = viewModel::confirmWithdrawal,
+                                onRetry = viewModel::retryWithdrawal,
+                                onResetState = viewModel::resetWithdrawalState,
+                            )
+                        }
+
+                        composable(AppRoutes.NOTIFICATIONS) {
+                            NotificationsScreen(
+                                state = state,
+                                onBack = { navController.popBackStack() },
+                                onSelectCategory = viewModel::selectNotificationCategory,
+                                onMarkRead = viewModel::markNotificationRead,
+                                onMarkAllRead = viewModel::markAllNotificationsRead,
+                                onOpenNotificationCategory = { category ->
+                                    when (category) {
+                                        NotificationCategory.WITHDRAWALS -> navigateToTopLevel(AppRoutes.WALLET)
+                                        NotificationCategory.TASKS, NotificationCategory.OFFERS -> navigateToTopLevel(AppRoutes.TASKS)
+                                        NotificationCategory.REWARDS -> navigateToTopLevel(AppRoutes.REWARDS)
+                                        NotificationCategory.ACCOUNT, NotificationCategory.ACHIEVEMENTS -> navigateToTopLevel(AppRoutes.PROFILE)
+                                        NotificationCategory.ALL -> Unit
+                                    }
+                                },
+                            )
+                        }
+
+                        composable(AppRoutes.SETTINGS) {
+                            SettingsScreen(
+                                state = state,
+                                authState = session,
+                                onBack = { navController.popBackStack() },
+                                onUpdateCurrency = viewModel::updateCurrency,
+                                onUpdateLanguage = viewModel::updateLanguage,
+                                onUpdateSettings = viewModel::updateSettings,
+                                onShowMessage = viewModel::showMessage,
+                                onOpenAuth = {},
+                                onSignOut = handleSignOut,
+                                onUpdateProfileName = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                                    { newName ->
+                                        syncingRepo.updateProfileName(newName).onSuccess {
+                                            effectiveAuthRepository.refreshAccessContext()
+                                        }
+                                    }
+                                } else null,
+                                onRequestAccountDeletion = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                                    { reason ->
+                                        syncingRepo.requestAccountDeletion(reason)
+                                    }
+                                } else null,
+                            )
+                        }
+
+                        composable(AppRoutes.HELP_SUPPORT) {
+                            HelpSupportScreen(
+                                onBack = { navController.popBackStack() },
+                                onShowMessage = viewModel::showMessage,
+                                isCloudAuthenticated = true,
+                                isCloudMode = isCloudMode,
+                                onSubmitSupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                                    { subject, body -> syncingRepo.submitSupportTicket(subject, body) }
+                                } else null,
+                                myTickets = state.supportTickets,
+                                onLoadTicketMessages = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                                    { ticketId -> syncingRepo.fetchMyTicketMessages(ticketId) }
+                                } else null,
+                                onReplySupportTicket = if (syncingRepo != null && syncingRepo.isCloudConfigured) {
+                                    { ticketId, body -> syncingRepo.replySupportTicket(ticketId, body) }
+                                } else null,
+                            )
+                        }
+
+                        composable(AppRoutes.MY_ACTIVITY) {
+                            MyActivityScreen(
+                                state = state,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
+
+                        composable(AppRoutes.ABOUT) {
+                            AboutScreen(
+                                onBack = { navController.popBackStack() },
+                                isCloudMode = isCloudMode,
+                            )
+                        }
+
+                        composable(AppRoutes.ADMIN) {
+                            val safeAdminRepo = remember(adminRepository) { adminRepository ?: SupabaseAdminRepository(null) }
+                            val adminViewModel: AdminViewModel = viewModel(factory = AdminViewModel.Factory(safeAdminRepo))
+                            AdminDashboardScreen(
+                                authState = session,
+                                viewModel = adminViewModel,
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        preferAdminOnNextAuth = false
+                                        navController.navigate(AppRoutes.HOME) {
+                                            popUpTo(AppRoutes.ADMIN) { inclusive = true }
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                onSignOut = handleSignOut,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnauthenticatedNavHost(
+    authRepository: AuthRepository,
+    initialLoginError: String?,
+    recoveryLinkExpired: Boolean,
+    onClearRecoveryExpired: () -> Unit,
+    onAuthenticated: (AccessContext) -> Unit,
+) {
+    val authNavController = rememberNavController()
+
+    LaunchedEffect(recoveryLinkExpired) {
+        if (recoveryLinkExpired) {
+            authNavController.navigate(AppRoutes.RESET_PASSWORD) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    NavHost(
+        navController = authNavController,
+        startDestination = AppRoutes.LOGIN,
+        enterTransition = { fadeIn(animationSpec = tween(180)) },
+        exitTransition = { fadeOut(animationSpec = tween(140)) },
+    ) {
+        composable(AppRoutes.LOGIN) {
+            LoginScreen(
                 authRepository = authRepository,
-                onDismiss = { showAuthDialog = false },
-                onSuccessMessage = viewModel::showMessage,
+                initialError = initialLoginError,
+                onNavigateToRegister = {
+                    authRepository.clearError()
+                    authNavController.navigate(AppRoutes.REGISTER)
+                },
+                onNavigateToForgotPassword = {
+                    authRepository.clearError()
+                    authNavController.navigate(AppRoutes.FORGOT_PASSWORD)
+                },
+                onAuthenticated = onAuthenticated,
             )
         }
 
-        val recovery = authState
-        if (recovery is AuthSessionState.PasswordRecovery && authRepository != null) {
-            PasswordRecoveryDialog(
-                email = recovery.email,
+        composable(AppRoutes.REGISTER) {
+            RegisterScreen(
                 authRepository = authRepository,
-                onCompleted = { msg -> viewModel.showMessage(msg) },
-                onCancel = handleSignOut,
+                onBackToLogin = { authNavController.popBackStack() },
+                onAuthenticated = {},
+            )
+        }
+
+        composable(AppRoutes.FORGOT_PASSWORD) {
+            ForgotPasswordScreen(
+                authRepository = authRepository,
+                onBackToLogin = { authNavController.popBackStack() },
+            )
+        }
+
+        composable(AppRoutes.RESET_PASSWORD) {
+            ResetPasswordScreen(
+                email = "",
+                hasValidSession = false,
+                authRepository = authRepository,
+                onCompleted = { _ -> },
+                onRequestNewLink = {
+                    onClearRecoveryExpired()
+                    authRepository.clearError()
+                    authNavController.navigate(AppRoutes.FORGOT_PASSWORD) {
+                        popUpTo(AppRoutes.LOGIN)
+                        launchSingleTop = true
+                    }
+                },
+                onCancelToLogin = {
+                    onClearRecoveryExpired()
+                    authRepository.clearError()
+                    authNavController.popBackStack(AppRoutes.LOGIN, inclusive = false)
+                },
             )
         }
     }

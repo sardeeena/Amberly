@@ -16,8 +16,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.NotificationsNone
@@ -124,7 +124,7 @@ private fun NotificationRowCard(
     val ext = AmberlyThemeDefaults.colors
     val icon = when (notification.category) {
         NotificationCategory.REWARDS -> Icons.Outlined.Stars
-        NotificationCategory.TASKS -> Icons.Outlined.Assignment
+        NotificationCategory.TASKS -> Icons.AutoMirrored.Outlined.Assignment
         NotificationCategory.OFFERS -> Icons.Outlined.LocalOffer
         NotificationCategory.WITHDRAWALS -> Icons.Outlined.AccountBalanceWallet
         NotificationCategory.ACHIEVEMENTS -> Icons.Outlined.EmojiEvents

@@ -5,10 +5,12 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppCurrency
 import com.example.data.MockRepository
-import com.example.data.TransactionStatus
 import com.example.data.local.AmberlyDatabase
 import com.example.data.local.DataStoreSettingsRepository
 import com.example.data.local.LocalAmberlyRepository
+import com.example.data.local.NotificationEntity
+import com.example.data.local.TransactionEntity
+import com.example.data.local.WalletSnapshotEntity
 import com.example.domain.LedgerOperationResult
 import com.example.domain.SurveyDraftAnswers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -60,88 +62,35 @@ class LocalRepositoryTest {
     }
 
     @Test
-    fun `seeding is idempotent and separates initial points and cash`() = runTest {
+    fun `ensureSeeded never inserts demo balances, tasks, transactions, or notifications`() = runTest {
         repository.ensureSeeded()
         repository.ensureSeeded()
 
         val wallet = repository.walletFlow.first()
-        assertEquals(MockRepository.initialLedger.availablePoints, wallet.ledger.availablePoints)
-        assertEquals(MockRepository.initialLedger.availableCashCents, wallet.ledger.availableCashCents)
-        assertEquals(MockRepository.initialTransactions.size, repository.transactionsFlow.first().size)
+        assertEquals(0, wallet.ledger.availablePoints)
+        assertEquals(0L, wallet.ledger.availableCashCents)
+        assertEquals(0, wallet.completedTasksCount)
+        assertTrue(repository.transactionsFlow.first().isEmpty())
+        assertTrue(repository.tasksFlow.first().isEmpty())
+        assertTrue(repository.notificationsFlow.first().isEmpty())
+        assertTrue(repository.redemptionsFlow.first().isEmpty())
     }
 
     @Test
-    fun `task completion credits once and blocks duplicates`() = runTest {
-        repository.ensureSeeded()
-        val before = repository.walletFlow.first().ledger
+    fun `financial mutations fail closed in local cache without backend session`() = runTest {
+        val taskRes = repository.completeTask("t_daily_streak")
+        assertTrue(taskRes is LedgerOperationResult.ValidationFailed)
 
-        val first = repository.completeTask("t_daily_streak")
-        assertTrue(first is LedgerOperationResult.Success)
-        val after = repository.walletFlow.first().ledger
-        assertEquals(before.availablePoints + 150, after.availablePoints)
-        assertEquals(before.availableCashCents, after.availableCashCents) // POINTS_ONLY task must not create cash
+        val rewardRes = repository.redeemReward("r_coffee_card", "idemp_gift_1")
+        assertTrue(rewardRes is LedgerOperationResult.ValidationFailed)
 
-        val duplicate = repository.completeTask("t_daily_streak")
-        assertTrue(duplicate is LedgerOperationResult.DuplicateIgnored)
-        assertEquals(after.availablePoints, repository.walletFlow.first().ledger.availablePoints)
-    }
-
-    @Test
-    fun `reward redemption separates gift cards from cash conversion and blocks duplicates`() = runTest {
-        repository.ensureSeeded()
-        val before = repository.walletFlow.first().ledger
-
-        val gift = repository.redeemReward("r_coffee_card", "idemp_gift_1")
-        assertTrue(gift is LedgerOperationResult.Success)
-        val afterGift = repository.walletFlow.first().ledger
-        assertEquals(before.availablePoints - 1400, afterGift.availablePoints)
-        assertEquals(before.availableCashCents, afterGift.availableCashCents) // Gift card must NOT alter cash
-
-        val dupGift = repository.redeemReward("r_coffee_card", "idemp_gift_2")
-        assertTrue(dupGift is LedgerOperationResult.DuplicateIgnored)
-
-        val cashConv = repository.redeemReward("r_cash_10", "idemp_cash_1")
-        assertTrue(cashConv is LedgerOperationResult.Success)
-        val afterCash = repository.walletFlow.first().ledger
-        assertEquals(afterGift.availablePoints - 1000, afterCash.availablePoints)
-        assertEquals(afterGift.availableCashCents + 1000L, afterCash.availableCashCents)
-    }
-
-    @Test
-    fun `withdrawal lifecycle protects duplicates and rolls back failures cleanly`() = runTest {
-        repository.ensureSeeded()
         val paypal = MockRepository.paymentMethods.first { it.id == "pm_paypal" }
-        val bank = MockRepository.paymentMethods.first { it.id == "pm_bank" }
-        val start = repository.walletFlow.first().ledger
-
-        // Valid pending withdrawal ($10.00 via bank -> $0.50 fee under $25)
-        val ok = repository.submitWithdrawal(bank, "10.00", "wd_key_1", simulateFailure = false)
-        assertTrue(ok is LedgerOperationResult.Success)
-        val afterPending = repository.walletFlow.first().ledger
-        assertEquals(start.availableCashCents - 1050L, afterPending.availableCashCents)
-        assertEquals(start.pendingCashCents + 1000L, afterPending.pendingCashCents)
-        assertEquals(50L, afterPending.totalFeesCents)
-
-        // Duplicate idempotency key blocked
-        val dup = repository.submitWithdrawal(bank, "10.00", "wd_key_1", simulateFailure = false)
-        assertTrue(dup is LedgerOperationResult.DuplicateIgnored)
-
-        // Simulated failure rolls back cleanly (zero permanent deduction)
-        val beforeFail = repository.walletFlow.first().ledger
-        val fail = repository.submitWithdrawal(paypal, "5.00", "wd_key_fail", simulateFailure = true)
-        assertTrue(fail is LedgerOperationResult.Success)
-        val afterFail = repository.walletFlow.first().ledger
-        assertEquals(beforeFail.availableCashCents, afterFail.availableCashCents)
-        assertEquals(beforeFail.totalFeesCents, afterFail.totalFeesCents)
-        assertEquals(beforeFail.failedWithdrawalsCents + 500L, afterFail.failedWithdrawalsCents)
-        val failedTx = repository.transactionsFlow.first().first { it.idempotencyKey == "wd_key_fail" }
-        assertEquals(TransactionStatus.FAILED, failedTx.status)
-        assertEquals(0L, failedTx.amountCents)
+        val withdrawRes = repository.submitWithdrawal(paypal, "10.00", "wd_key_1", simulateFailure = false)
+        assertTrue(withdrawRes is LedgerOperationResult.ValidationFailed)
     }
 
     @Test
-    fun `survey draft persists and clears on task completion`() = runTest {
-        repository.ensureSeeded()
+    fun `survey draft persists locally and clears explicitly`() = runTest {
         val draft = SurveyDraftAnswers(
             singleAnswers = mapOf("q1" to "Almost every weekday"),
             multiAnswers = mapOf("q2" to setOf("Fast pickup or delivery")),
@@ -153,13 +102,58 @@ class LocalRepositoryTest {
         assertEquals(2, saved?.currentStepIndex)
         assertEquals(draft, saved?.answers)
 
-        repository.completeTask("t_coffee_survey")
+        repository.clearSurveyDraft("t_coffee_survey")
         assertTrue("t_coffee_survey" !in repository.surveyDraftsFlow.first())
     }
 
     @Test
-    fun `notifications and datastore preferences persist properly`() = runTest {
-        repository.ensureSeeded()
+    fun `notifications read state, clearUserCache, and datastore preferences persist properly`() = runTest {
+        database.walletDao().upsertSnapshot(
+            WalletSnapshotEntity(
+                id = 1,
+                availablePoints = 500,
+                lifetimePoints = 500,
+                pendingPoints = 0,
+                redeemedPoints = 0,
+                availableCashCents = 1200L,
+                pendingCashCents = 0L,
+                lifetimeEarningsCents = 1200L,
+                totalFeesCents = 0L,
+                completedWithdrawalsCents = 0L,
+                pendingWithdrawalsCents = 0L,
+                failedWithdrawalsCents = 0L,
+                completedTasksCount = 1,
+                completedSurveysCount = 0,
+                streakDays = 1,
+                withdrawalSequence = 1L,
+            )
+        )
+        database.transactionDao().insertIgnore(
+            TransactionEntity(
+                id = "tx_1",
+                idempotencyKey = "k_1",
+                title = "Synced Reward",
+                subtitle = "Verified",
+                dateLabel = "Today",
+                amountCents = 1200L,
+                feeCents = 0L,
+                pointsDelta = 500,
+                type = "TASK",
+                status = "COMPLETED",
+                createdAtMillis = 1_735_500_000_000L,
+            )
+        )
+        database.notificationDao().insert(
+            NotificationEntity(
+                id = "n_1",
+                category = "REWARDS",
+                title = "Reward synced",
+                description = "Added from server",
+                timestampLabel = "Now",
+                isUnread = true,
+                createdAtMillis = 1_735_500_000_000L,
+            )
+        )
         assertTrue(repository.notificationsFlow.first().any { it.isUnread })
 
         repository.markAllNotificationsRead()
@@ -169,5 +163,10 @@ class LocalRepositoryTest {
         val settings = repository.settingsFlow.first()
         assertEquals(AppCurrency.EUR, settings.currency)
         assertTrue(settings.darkMode)
+
+        repository.clearUserCache()
+        assertEquals(0, repository.walletFlow.first().ledger.availablePoints)
+        assertTrue(repository.transactionsFlow.first().isEmpty())
+        assertTrue(repository.notificationsFlow.first().isEmpty())
     }
 }

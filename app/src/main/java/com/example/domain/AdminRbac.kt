@@ -18,7 +18,7 @@ enum class StaffRole(val code: String, val displayName: String, val description:
     FINANCE_MANAGER(
         code = "finance_manager",
         displayName = "Finance Manager",
-        description = "Wallet ledger, simulated withdrawal reviews, and financial analytics",
+        description = "Wallet ledger, withdrawal reviews, and financial analytics",
     ),
     SUPPORT_MANAGER(
         code = "support_manager",

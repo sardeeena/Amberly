@@ -320,7 +320,7 @@ fun TasksScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf<TaskDifficulty?>(null) + TaskDifficulty.entries.map { it }
+                        (listOf<TaskDifficulty?>(null) + TaskDifficulty.entries)
                             .forEach { diff ->
                                 val selected = state.selectedDifficulty == diff
                                 Surface(

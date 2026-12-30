@@ -72,6 +72,10 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Enforce zero demo data or secrets in production source set
+        shell: bash
+        run: bash scripts/check_no_demo_data.sh
+
       - name: Run unit and Robolectric tests (bounded retry on transient Maven 429/5xx only)
         shell: bash
         run: |

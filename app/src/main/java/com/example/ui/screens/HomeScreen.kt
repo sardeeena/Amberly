@@ -304,7 +304,7 @@ fun HomeScreen(
                 text = if (state.isCloudMode) {
                     "Synced with Amberly · External payouts locked off pending provider activation"
                 } else {
-                    "Offline preview · Local balances only, no real payouts"
+                    "Backend unavailable · Reconnect to sync your live account balance"
                 },
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
