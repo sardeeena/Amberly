@@ -1,6 +1,5 @@
 package com.example
 
-import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
@@ -14,55 +13,42 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AmberlyDatabase
-import com.example.data.local.DataStoreSettingsRepository
 import com.example.data.local.LocalAmberlyRepository
 import com.example.data.local.NotificationEntity
 import com.example.data.remote.AuthRepository
 import com.example.data.remote.SupabaseDeepLinks
 import com.example.domain.AccessContext
 import com.example.domain.AuthSessionState
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h915dp-xxhdpi")
 class AmberlyComposeUiTest {
 
-    @get:Rule
-    val composeRule = createComposeRule()
+    private val dbRule = AmberlyDatabaseTestRule("ui_prefs")
+    private val composeRule = createComposeRule()
 
-    private lateinit var database: AmberlyDatabase
-    private lateinit var tempPrefsFile: File
-    private lateinit var repository: LocalAmberlyRepository
+    @get:Rule
+    val ruleChain: RuleChain = RuleChain.outerRule(dbRule).around(composeRule)
+
+    private val database: AmberlyDatabase
+        get() = dbRule.database
+    private val repository: LocalAmberlyRepository
+        get() = dbRule.repository
     private lateinit var authenticatedAuthRepo: TestAuthRepository
 
     @Before
     fun setUp() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        database = AmberlyDatabase.createInMemory(context)
-        tempPrefsFile = File(context.cacheDir, "ui_prefs_${System.nanoTime()}.preferences_pb")
-        val dataStore = PreferenceDataStoreFactory.create(
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-        ) { tempPrefsFile }
-        repository = LocalAmberlyRepository(
-            database = database,
-            settingsStore = DataStoreSettingsRepository(dataStore),
-        )
         authenticatedAuthRepo = TestAuthRepository(
             AuthSessionState.Authenticated(
                 AccessContext(
@@ -75,12 +61,6 @@ class AmberlyComposeUiTest {
                 ),
             ),
         )
-    }
-
-    @After
-    fun tearDown() {
-        database.close()
-        tempPrefsFile.delete()
     }
 
     @Test
